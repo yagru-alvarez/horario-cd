@@ -3,4 +3,4 @@ openpyxl>=3.1.2
 pandas>=2.0.0
 supabase>=2.0.0
 python-dotenv>=1.0.0
-st-aggrid>=0.3.4
+streamlit-aggrid-v2

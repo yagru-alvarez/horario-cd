@@ -1,4 +1,4 @@
-# Horario CD La Habana
+# Horario FTE · UCI
 
 App Streamlit + Supabase Auth para planificar horarios de la carrera Ingeniería en Ciencias Informáticas (CD La Habana).
 
@@ -11,6 +11,33 @@ App Streamlit + Supabase Auth para planificar horarios de la carrera Ingeniería
 - Detección de colisiones de locales
 - Exportación a Excel multi-hoja
 - Persistencia en Supabase (o SQLite local para desarrollo)
+
+## Novedades de esta versión
+
+- **Persistencia corregida.** Los datos se leen/escriben con la clave `service_role` (solo en el servidor). Antes se usaba
+  un cliente anónimo y la RLS (`to authenticated`) bloqueaba lecturas y escrituras, y el perfil del usuario no se leía
+  (todos entraban como «profesor»). Pestaña **🔧 Estado** → *Ejecutar diagnóstico* comprueba escribir/leer/borrar.
+- Si `USE_LOCAL_DB` falta en los Secrets, ya **no** cae en SQLite: usa Supabase si hay URL y clave.
+- **Datos desde los Excel**: `schedule_data.json` se genera con `python tools/build_schedule_data.py <carpeta_xlsx>`
+  (EF1 y SN intercambiados en 1.er año; EF1 = S13). Frecuencias y secuencias coinciden en las 20 combinaciones año×semana.
+- **Grupos**: 1.er año Habana (IDFT101/102) martes; 2.º Habana (201/202), 3.º (301) y 4.º (401) miércoles;
+  2.º Provincias (203/204/205) lunes a viernes, solo S13–S15.
+- **Precarga variable**: respeta la dosificación; evita la misma asignatura en turnos 3 y 4 (almuerzo); evita
+  colisiones de local; nunca pisa lo editado. Todo se puede reordenar después.
+- **Profesores** por (grupo, asignatura) en la tabla `staff`, tomados del horario de la semana 12. Lo no operativo queda
+  «❗ sin profesor» hasta que coordinador, vicedecano o decana lo asignen (se propaga a todas las semanas).
+- **Alertas**: colisión de local, profesor en dos asignaturas a la vez, afectaciones, turnos sin profesor, dosificación.
+  Misma asignatura + mismo local/profesor a la misma hora = clase conjunta (no es colisión).
+- **Profesores**: vista semanal, «Mi nombre en el horario», reportar afectaciones y solicitar cambios (pestaña Solicitudes).
+- Cada coordinador solo edita su año (validado también al guardar).
+
+### Actualizar un despliegue existente
+
+1. En Supabase → SQL Editor, ejecuta **`supabase_schema.sql`** completo (idempotente: no borra datos; migra
+   `professor_overrides` a `staff`).
+2. Secrets de Streamlit: `SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_SERVICE_KEY`; quita `USE_LOCAL_DB` o ponlo en `"false"`.
+3. Sube los cambios a GitHub. Entra como vicedecano → **Cargar profesores de la semana 12** → **Precargar S13–S17**
+   → pestaña **🔧 Estado** para confirmar.
 
 ---
 
@@ -101,7 +128,11 @@ streamlit run app.py
 horario_app/
 ├── app.py                 # Streamlit + rutas login / app
 ├── auth.py                # Supabase Auth + gestión de usuarios
-├── data.py                # Semanas, grupos, frecuencias, locales
+├── data.py                # Semanas, grupos, asignaturas (lee schedule_data.json)
+├── config.py              # Secrets/entorno y elección de backend
+├── logic.py               # Colisiones, profesores, afectaciones (lógica pura)
+├── schedule_data.json     # Generado desde los Excel
+├── tools/build_schedule_data.py
 ├── db.py                  # Persistencia (Supabase / SQLite)
 ├── preload.py             # Precarga desde Horario tipo
 ├── export_xlsx.py         # Exportación Excel

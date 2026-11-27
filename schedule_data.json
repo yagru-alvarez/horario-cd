@@ -1,0 +1,361 @@
+{
+ "tipo_habana": {
+  "1": {
+   "S13": [
+    "IP1",
+    "IP1",
+    "EF1",
+    "AL",
+    "AL",
+    "MD1"
+   ],
+   "S14": [
+    "MD1",
+    "MD1",
+    "AL",
+    "IP1",
+    "IP1",
+    "SN"
+   ],
+   "S15": [
+    "IP1",
+    "IP1",
+    "EF1",
+    "AL",
+    "AL",
+    "MD1"
+   ],
+   "S16": [
+    "MD1",
+    "MD1",
+    "AL",
+    "IP1",
+    "IP1",
+    "SN"
+   ],
+   "S17": [
+    "IP1",
+    "IP1",
+    "ICI1",
+    "AL",
+    "AL",
+    "MD1"
+   ]
+  },
+  "2": {
+   "S13": [
+    "MD2",
+    "MD2",
+    "EP",
+    "IP2",
+    "IP2",
+    "M1"
+   ],
+   "S14": [
+    "M1",
+    "M1",
+    "MD2",
+    "IP2",
+    "IP2",
+    "PID1"
+   ],
+   "S15": [
+    "MD2",
+    "MD2",
+    "EP",
+    "IP2",
+    "IP2",
+    "M1"
+   ],
+   "S16": [
+    "M1",
+    "M1",
+    "MD2",
+    "IP2",
+    "IP2",
+    "ICI2"
+   ],
+   "S17": [
+    "MD2",
+    "MD2",
+    "FGO",
+    "IP2",
+    "IP2",
+    "M1"
+   ]
+  },
+  "3": {
+   "S13": [
+    "M3",
+    "M3",
+    "ED2",
+    "ED2",
+    "AC",
+    "AC"
+   ],
+   "S14": [
+    "M3",
+    "M3",
+    "AC",
+    "ED2",
+    "ED2",
+    "EF4"
+   ],
+   "S15": [
+    "AC",
+    "AC",
+    "M3",
+    "M3",
+    "ED2",
+    "ED2"
+   ],
+   "S16": [
+    "M3",
+    "M3",
+    "AC",
+    "ED2",
+    "ED2",
+    "PID2"
+   ],
+   "S17": [
+    "ED2",
+    "ED2",
+    "AC",
+    "AC",
+    "M3",
+    "M3"
+   ]
+  },
+  "4": {
+   "S13": [
+    "IA",
+    "IA",
+    "IO",
+    "ISW2",
+    "ISW2",
+    "PW"
+   ],
+   "S14": [
+    "ISW2",
+    "ISW2",
+    "PW",
+    "IA",
+    "IA",
+    "PID4"
+   ],
+   "S15": [
+    "PW",
+    "PW",
+    "ISW2",
+    "ISW2",
+    "IA",
+    "IA"
+   ],
+   "S16": [
+    "ISW2",
+    "ISW2",
+    "PW",
+    "IA",
+    "IA",
+    "IO"
+   ],
+   "S17": [
+    "ISW2",
+    "ISW2",
+    "IA",
+    "IA",
+    "RSI",
+    "RSI"
+   ]
+  }
+ },
+ "prov2": {
+  "S13": {
+   "Lunes": {
+    "PID1": 1,
+    "M1": 2,
+    "IP2": 2,
+    "MD2": 1
+   },
+   "Martes": {
+    "M1": 1,
+    "IP2": 2,
+    "MD2": 2
+   },
+   "Miércoles": {
+    "PID1": 1,
+    "M1": 2,
+    "IP2": 2,
+    "MD2": 1
+   },
+   "Jueves": {
+    "EP": 1,
+    "M1": 1,
+    "IP2": 2,
+    "MD2": 2
+   },
+   "Viernes": {
+    "PID1": 1,
+    "M1": 2,
+    "IP2": 2,
+    "MD2": 1
+   }
+  },
+  "S14": {
+   "Lunes": {
+    "GPN": 1,
+    "M2": 1,
+    "ED1": 2,
+    "FIS": 2
+   },
+   "Martes": {
+    "EF2": 1,
+    "M2": 2,
+    "ED1": 2,
+    "FIS": 1
+   },
+   "Miércoles": {
+    "GPN": 1,
+    "M2": 1,
+    "ED1": 2,
+    "FIS": 2
+   },
+   "Jueves": {
+    "EF2": 1,
+    "M2": 2,
+    "ED1": 2,
+    "FIS": 1
+   },
+   "Viernes": {
+    "GPN": 1,
+    "M2": 1,
+    "ED1": 2,
+    "FIS": 2
+   }
+  },
+  "S15": {
+   "Lunes": {
+    "PID2": 1,
+    "M2": 2,
+    "ED1": 2,
+    "FIS": 1
+   },
+   "Martes": {
+    "EF3": 1,
+    "M2": 1,
+    "ED1": 2,
+    "FIS": 2
+   },
+   "Miércoles": {
+    "PID2": 1,
+    "M2": 2,
+    "ED1": 2,
+    "FIS": 1
+   },
+   "Jueves": {
+    "EF3": 1,
+    "M2": 1,
+    "ED1": 2,
+    "FIS": 2
+   },
+   "Viernes": {
+    "PID2": 1,
+    "M2": 2,
+    "ED1": 2,
+    "FIS": 1
+   }
+  }
+ },
+ "staff_seed": {
+  "IDFT101": {
+   "AL": "A Yusdeny Pileta Serrano",
+   "MD1": "Frank Adivel Valero López / Aimé María Cordero Cabrera",
+   "IP1": "Angel Fabra Torres / Félix Dariel Hernández Pérez",
+   "SN": "Armando Leyva Pérez"
+  },
+  "IDFT102": {
+   "AL": "A Yusdeny Pileta Serrano",
+   "MD1": "Frank Adivel Valero López / Aimé María Cordero Cabrera",
+   "IP1": "Angel Fabra Torres / Félix Dariel Hernández Pérez",
+   "SN": "Armando Leyva Pérez"
+  },
+  "IDFT201": {
+   "M1": "Frank Ernesto Cortiñas Peña",
+   "MD2": "Frank Adivel Valero López",
+   "IP2": "Yenisel Rodríguez Camacho",
+   "EP": "Maily Andrea Santos Sánchez",
+   "PID1": "Dinnay Alba Castellanos"
+  },
+  "IDFT202": {
+   "M1": "Frank Ernesto Cortiñas Peña",
+   "MD2": "Frank Adivel Valero López",
+   "IP2": "Yenisel Rodríguez Camacho",
+   "EP": "Maily Andrea Santos Sánchez",
+   "PID1": "Dinnay Alba Castellanos"
+  },
+  "IDFT203": {
+   "M1": "Robelkis Zayas Prades",
+   "MD2": "Frank Adivel Valero López",
+   "IP2": "Leonides Rodríguez Martínez",
+   "ICI2": "José Carlos Balmaseda Carrazana",
+   "FGO": "Leilanis Pérez Aguilar"
+  },
+  "IDFT204": {
+   "M1": "Robelkis Zayas Prades",
+   "MD2": "Frank Adivel Valero López",
+   "IP2": "Cristian Francisco Tamayo Frometa",
+   "ICI2": "Yordany Ponce Alderete",
+   "FGO": "Leilanis Pérez Aguilar"
+  },
+  "IDFT205": {
+   "M1": "Robelkis Zayas Prades",
+   "MD2": "Frank Adivel Valero López",
+   "IP2": "Lázaro Alain Jiménez Alcantara",
+   "ICI2": "Melissa Ymbert Jiménez",
+   "FGO": "Arian Martínez Camejo"
+  },
+  "IDFT301": {
+   "M3": "Luis Eduardo Benítez Oliva",
+   "ED2": "Sandy Núñez Padrón / Julio Emanuel Galera Adán",
+   "ECTS": "María Elina Díaz González",
+   "AC": "Adianis Mayra García Vieito"
+  },
+  "IDFT401": {
+   "PW": "Yurisleidy Hernández Moya",
+   "IA": "Yusniel Hidalgo Delgado / Stefanni de la C. López González",
+   "ISW2": "Yoisbel Tabares León",
+   "RSI": "Ruth Y. Vega / Yorjendy Rodríguez"
+  }
+ },
+ "hints": {
+  "EF1": [
+   "Alexander Sedeño Puig"
+  ],
+  "HC": [
+   "Yordanys Llovera López"
+  ],
+  "ICI1": [
+   "Arturo Orellana García"
+  ],
+  "IO": [
+   "Ruth Y. Vega"
+  ],
+  "PID4": [
+   "Liuba Maria Alfonso Torres / Yamilka Gómez León"
+  ],
+  "M1": [
+   "José Angel Matos Duvergel"
+  ],
+  "EP": [
+   "José Germán Sánchez"
+  ]
+ },
+ "notes": {
+  "tipo_vs_frecuencia": "coinciden en las 20 combinaciones año×semana",
+  "provincia": [
+   "S15 Mar/Jue: la hoja maestra pone GPN y la hoja 2P pone EF3; se usó 2P.",
+   "S13 Martes: suma 5 de 6 turnos (queda libre/incompleto)."
+  ],
+  "swap": "EF1 y SN intercambiados en 1er año (EF1 = S13)"
+ }
+}

@@ -5,17 +5,16 @@ Autenticación con Supabase Auth.
 - Gestión de usuarios (solo admin, con service_role key)
 """
 
-import os
 import streamlit as st
 from supabase import create_client, Client
 from typing import Optional, Dict, Any, List
-from dotenv import load_dotenv
 
-load_dotenv()
+import config
+from data import GROUPS
 
-SUPABASE_URL = os.getenv("SUPABASE_URL", "")
-SUPABASE_ANON_KEY = os.getenv("SUPABASE_KEY", "")          # anon / public
-SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "")  # service_role (solo backend)
+SUPABASE_URL = config.SUPABASE_URL
+SUPABASE_ANON_KEY = config.SUPABASE_ANON_KEY            # anon / public
+SUPABASE_SERVICE_KEY = config.SUPABASE_SERVICE_KEY      # service_role (solo backend)
 
 # Roles válidos
 VALID_ROLES = ["vicedecano", "decana", "coord_1", "coord_2", "coord_3", "coord_4", "profesor"]
@@ -81,7 +80,7 @@ def login(email: str, password: str) -> tuple[bool, str]:
         st.session_state.user = res.user
         st.session_state.sb_client = sb
         # Cargar perfil
-        profile = fetch_profile(res.user.id)
+        profile = fetch_profile(res.user.id, sb)
         st.session_state.profile = profile
         return True, "OK"
     except Exception as e:
@@ -113,13 +112,15 @@ def change_password(new_password: str) -> tuple[bool, str]:
         return False, f"Error: {e}"
 
 
-def fetch_profile(user_id: str) -> Optional[Dict]:
-    sb = get_supabase()
+def fetch_profile(user_id: str, client: Optional[Client] = None) -> Optional[Dict]:
+    """Lee el perfil con service_role si existe; si no, con el cliente que ya inició sesión.
+    (Un cliente anónimo recién creado NO ve nada: la RLS exige rol 'authenticated'.)"""
+    sb = get_admin_client() or client or st.session_state.get("sb_client")
     if not sb:
         return None
     try:
-        res = sb.table("profiles").select("*").eq("id", user_id).single().execute()
-        return res.data
+        res = sb.table("profiles").select("*").eq("id", user_id).limit(1).execute()
+        return (res.data or [None])[0]
     except Exception:
         return None
 
@@ -137,6 +138,32 @@ def allowed_years() -> List[int]:
     return ROLE_YEARS.get(current_role(), [1, 2, 3, 4])
 
 
+def can_edit_group(gid: str) -> bool:
+    """Admin: todos los grupos. Coordinador: solo los de su año. Profesor: ninguno."""
+    return can_edit() and GROUPS[gid]["year"] in allowed_years()
+
+
+def my_professor_name() -> str:
+    return (st.session_state.get("profile") or {}).get("professor_name") or ""
+
+
+def set_my_professor_name(name: str) -> tuple[bool, str]:
+    user = st.session_state.get("user")
+    uid = getattr(user, "id", None)
+    sb = get_admin_client() or st.session_state.get("sb_client")
+    if not uid:  # modo local de desarrollo: solo en sesión
+        st.session_state.profile = {**(st.session_state.get("profile") or {}), "professor_name": name}
+        return True, "Listo (modo local)."
+    if not sb:
+        return False, "No hay sesión activa."
+    try:
+        sb.table("profiles").update({"professor_name": name}).eq("id", uid).execute()
+        st.session_state.profile = {**(st.session_state.get("profile") or {}), "professor_name": name}
+        return True, "Listo."
+    except Exception as e:
+        return False, f"Error: {e}"
+
+
 def is_admin() -> bool:
     return current_role() in ("vicedecano", "decana")
 
@@ -144,7 +171,7 @@ def is_admin() -> bool:
 # ---------------------------------------------------------------------------
 # Admin: crear usuarios
 # ---------------------------------------------------------------------------
-def create_user(email: str, password: str, full_name: str, role: str) -> tuple[bool, str]:
+def create_user(email: str, password: str, full_name: str, role: str, professor_name: str = "") -> tuple[bool, str]:
     if role not in VALID_ROLES:
         return False, f"Rol inválido: {role}"
     admin = get_admin_client()
@@ -164,6 +191,7 @@ def create_user(email: str, password: str, full_name: str, role: str) -> tuple[b
             "email": email,
             "full_name": full_name,
             "role": role,
+            "professor_name": professor_name or None,
         }).execute()
         return True, f"Usuario {email} creado con rol {ROLE_LABELS.get(role, role)}."
     except Exception as e:

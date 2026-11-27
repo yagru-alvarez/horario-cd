@@ -1,89 +1,128 @@
 """
-Horario CD La Habana – App de Coordinadores
-Streamlit + Supabase Auth
+Horario FTE · UCI — planificación de horarios por año.
+Streamlit + Supabase (Auth y datos).
 """
-
-import streamlit as st
-import pandas as pd
-from pathlib import Path
-from datetime import datetime
 import tempfile
+from datetime import datetime
+from pathlib import Path
 
-from data import (
-    WEEKS, GROUPS, ROOMS, TURNOS, SUBJECTS, FREQ_HABANA, FREQ_PROV_2DO, DAYS_ORDER,
-)
-from db import (
-    get_assignments, upsert_assignment, clear_group_day,
-    detect_collisions, room_free, get_professor_override, set_professor_override,
-)
+import pandas as pd
+import streamlit as st
+
+import auth
+import config
+import db
+import logic
+from data import (DATA_NOTES, DAYS_ORDER, FREQ_HABANA, FREQ_PROV_2DO, GROUPS, ROOMS, STAFF_HINTS, STAFF_SEED,
+                  SUBJECTS, TURNOS, WEEKS, day_label, group_active, required_for, subject_label)
 from export_xlsx import export_week
-from preload import preload_week, preload_all_remaining
-from auth import (
-    init_session, login, logout, change_password, is_configured,
-    can_edit, allowed_years, is_admin, current_role,
-    create_user, list_users, update_user_role, ROLE_LABELS, VALID_ROLES,
-)
+from preload import preload_all, preload_week
 
-st.set_page_config(
-    page_title="Horario CD La Habana",
-    page_icon="📅",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
+st.set_page_config(page_title="Horario FTE · UCI", page_icon="📅", layout="wide",
+                   initial_sidebar_state="expanded")
+auth.init_session()
 
-init_session()
+NO_PROF = "❗ sin profesor"
+
+
+def flash(msg: str):
+    st.session_state["_flash"] = msg
+
+
+def show_flash():
+    if st.session_state.get("_flash"):
+        st.toast(st.session_state.pop("_flash"))
+
+
+def my_uid() -> str:
+    return str(getattr(st.session_state.get("user"), "id", "") or "local")
+
+
+def my_name() -> str:
+    p = st.session_state.get("profile") or {}
+    return p.get("full_name") or p.get("email") or "usuario"
+
 
 # ---------------------------------------------------------------------------
-# LOGIN PAGE
+# LOGIN
 # ---------------------------------------------------------------------------
 def show_login():
-    st.title("📅 Horario CD La Habana")
-    st.markdown("Acceso para coordinadores y profesores")
-
-    if not is_configured():
-        st.error(
-            "Supabase no está configurado. "
-            "Define `SUPABASE_URL` y `SUPABASE_KEY` en Secrets o en `.env`."
-        )
-        st.info("Mientras tanto puedes usar modo local (sin login) poniendo `USE_LOCAL_DB=true`.")
+    st.title("📅 Horario FTE · UCI")
+    st.markdown("Acceso para coordinadores, vicedecano, decana y profesores")
+    if not auth.is_configured():
+        st.error("Supabase no está configurado. Define `SUPABASE_URL` y `SUPABASE_KEY` en Secrets o en `.env`.")
         if st.button("Entrar en modo local (desarrollo)"):
             st.session_state.user = {"id": "local", "email": "local@dev"}
             st.session_state.profile = {"role": "vicedecano", "full_name": "Admin local", "email": "local@dev"}
             st.rerun()
         return
-
     with st.form("login_form"):
         email = st.text_input("Email")
         password = st.text_input("Contraseña", type="password")
-        submitted = st.form_submit_button("Entrar", type="primary")
-        if submitted:
-            ok, msg = login(email.strip(), password)
+        if st.form_submit_button("Entrar", type="primary"):
+            ok, msg = auth.login(email.strip(), password)
             if ok:
-                st.success("Bienvenido")
                 st.rerun()
             else:
                 st.error(msg)
 
+
 # ---------------------------------------------------------------------------
-# MAIN APP (after login)
+# helpers de presentación
+# ---------------------------------------------------------------------------
+def cell_text(a, staff) -> str:
+    if not a or not a.get("subject_code"):
+        return ""
+    prof = logic.effective_prof(a, staff) or NO_PROF
+    return f"{a['subject_code']} · {a.get('room') or 'sin local'} · {prof}"
+
+
+def needed_pairs():
+    """(grupo, asignatura) que se imparten entre S13 y S17."""
+    out = {}
+    for gid, g in GROUPS.items():
+        subs = set()
+        for w in WEEKS:
+            if not group_active(gid, w):
+                continue
+            if g["type"] == "Provincia":
+                for d in FREQ_PROV_2DO.get(w, {}).values():
+                    subs |= set(d)
+            else:
+                subs |= set(FREQ_HABANA[g["year"]][w])
+        out[gid] = sorted(subs)
+    return out
+
+
+def suggestions(gid, subj, staff):
+    seen = []
+    for (g, s), p in staff.items():
+        if s == subj and g != gid and p not in seen:
+            seen.append(p)
+    return [*seen, *[h for h in STAFF_HINTS.get(subj, []) if h not in seen]]
+
+
+# ---------------------------------------------------------------------------
+# APP
 # ---------------------------------------------------------------------------
 def show_app():
     profile = st.session_state.profile or {}
-    user = st.session_state.user
-    email = getattr(user, "email", None) or profile.get("email", "")
-    name = profile.get("full_name") or email
+    role = auth.current_role()
+    sb = st.sidebar
+    sb.title("📅 Horario FTE")
+    sb.markdown(f"**{my_name()}**")
+    sb.caption(auth.ROLE_LABELS.get(role, role))
+    if config.use_supabase():
+        sb.caption("💾 Datos en Supabase")
+    else:
+        sb.warning("Datos en SQLite local: se pierden al reiniciar la nube.")
+    if not st.session_state.get("profile"):
+        sb.error("No se encontró tu perfil: entras como profesor (solo lectura). Avisa al administrador.")
 
-    # Sidebar
-    st.sidebar.title("📅 Horario CD")
-    st.sidebar.markdown(f"**{name}**")
-    st.sidebar.caption(ROLE_LABELS.get(current_role(), current_role()))
-
-    if st.sidebar.button("Cerrar sesión"):
-        logout()
+    if sb.button("Cerrar sesión"):
+        auth.logout()
         st.rerun()
-
-    # Cambio de contraseña
-    with st.sidebar.expander("Cambiar contraseña"):
+    with sb.expander("Cambiar contraseña"):
         np1 = st.text_input("Nueva contraseña", type="password", key="np1")
         np2 = st.text_input("Repetir", type="password", key="np2")
         if st.button("Actualizar contraseña"):
@@ -92,211 +131,453 @@ def show_app():
             elif len(np1) < 6:
                 st.error("Mínimo 6 caracteres")
             else:
-                ok, msg = change_password(np1)
-                if ok:
-                    st.success(msg)
-                else:
-                    st.error(msg)
+                ok, msg = auth.change_password(np1)
+                (st.success if ok else st.error)(msg)
 
-    st.sidebar.markdown("---")
-    week = st.sidebar.selectbox(
-        "Semana",
-        options=list(WEEKS.keys()),
-        format_func=lambda k: WEEKS[k]["label"],
-    )
+    # ---- datos (una lectura por ejecución) ----
+    try:
+        staff = db.get_staff()
+        requests_all = db.get_requests()
+    except Exception as e:  # noqa: BLE001
+        st.error(f"No se pudo leer la base de datos: {e}")
+        st.info("Un administrador puede revisar la pestaña **🔧 Estado** o ejecutar `supabase_schema.sql`.")
+        if auth.is_admin():
+            show_status_tab()
+        return
 
-    years = allowed_years()
-    year_filter = st.sidebar.multiselect("Años", options=years, default=years)
-    type_filter = st.sidebar.multiselect("Tipo", ["Habana", "Provincia"], default=["Habana", "Provincia"])
+    known = logic.known_professors(staff, [])
+    with sb.expander("Mi nombre en el horario"):
+        mine = auth.my_professor_name()
+        opts = [""] + known
+        sel = st.selectbox("Soy…", opts, index=opts.index(mine) if mine in opts else 0, key="me_prof",
+                           format_func=lambda x: x or "— elige —")
+        if st.button("Guardar") and sel != mine:
+            ok, msg = auth.set_my_professor_name(sel)
+            (st.success if ok else st.error)(msg)
+            st.rerun()
+    sb.markdown("---")
 
-    visible_groups = [
-        gid for gid, g in GROUPS.items()
-        if g["year"] in year_filter and g["type"] in type_filter
-    ]
+    week = sb.selectbox("Semana", list(WEEKS), format_func=lambda k: WEEKS[k]["label"])
+    years = auth.allowed_years()
+    year_filter = sb.multiselect("Años", years, default=years)
+    type_filter = sb.multiselect("Tipo", ["Habana", "Provincia"], default=["Habana", "Provincia"])
+    visible_groups = [g for g, i in GROUPS.items()
+                      if i["year"] in year_filter and i["type"] in type_filter and group_active(g, week)]
 
-    # Precarga (solo quien puede editar)
-    if can_edit():
-        st.sidebar.markdown("---")
-        st.sidebar.subheader("Precarga Horario tipo")
-        if st.sidebar.button("Precargar esta semana (si vacía)"):
+    if auth.can_edit():
+        sb.markdown("---")
+        sb.subheader("Precarga")
+        if sb.button("Precargar esta semana", help="Solo rellena grupos/días vacíos; no pisa lo ya editado."):
             n = preload_week(week, only_if_empty=True)
-            st.sidebar.success(f"{n} turnos precargados") if n else st.sidebar.info("Ya había datos")
+            flash(f"{n} turnos precargados en {week}" if n else "No había nada que precargar (ya estaba lleno).")
             st.rerun()
-        if is_admin() and st.sidebar.button("Precargar S13–S17"):
-            res = preload_all_remaining(only_if_empty=True)
-            st.sidebar.success(str(res))
-            st.rerun()
-
-    # Tabs
-    tabs = ["📋 Planificar", "⚠️ Colisiones", "👨‍🏫 Profesores", "📤 Exportar"]
-    if is_admin():
-        tabs.append("👥 Usuarios")
-    tab_objs = st.tabs(tabs)
-
-    # ---- PLANIFICAR ----
-    with tab_objs[0]:
-        st.title("Planificación de Horario")
-        st.caption(f"Semana: **{WEEKS[week]['label']}** · Mañana 9:00 / 10:00 / 11:00")
-
-        if not visible_groups:
-            st.warning("No hay grupos visibles con los filtros actuales.")
-        else:
-            group_id = st.selectbox("Grupo", visible_groups, format_func=lambda g: f"{g} ({GROUPS[g]['type']})")
-            ginfo = GROUPS[group_id]
-            day = st.selectbox("Día", ginfo["days"])
-
-            required = {}
-            if ginfo["type"] == "Provincia" and ginfo["year"] == 2:
-                required = FREQ_PROV_2DO.get(week, {}).get(day, {})
-            elif day in ginfo["days"]:
-                required = FREQ_HABANA.get(ginfo["year"], {}).get(week, {})
-
-            coverage = {}
-            for a in get_assignments(week, group_id):
-                if a["day"] == day and a.get("subject_code"):
-                    coverage[a["subject_code"]] = coverage.get(a["subject_code"], 0) + 1
-
-            if required:
-                cols = st.columns(min(len(required), 6))
-                for i, (code, need) in enumerate(required.items()):
-                    have = coverage.get(code, 0)
-                    cols[i].metric(f"{code}", f"{have}/{need}", delta="OK" if have == need else f"{have-need:+d}")
-
-            st.markdown("---")
-            current = {a["turno"]: a for a in get_assignments(week, group_id) if a["day"] == day}
-
-            with st.form(f"form_{group_id}_{day}"):
-                new_data = {}
-                for t in range(1, 7):
-                    st.markdown(f"**Turno {t}** · {TURNOS[t]['hora']}")
-                    c1, c2, c3 = st.columns([2, 2, 3])
-                    cur = current.get(t, {})
-                    with c1:
-                        opts = [""] + (list(required.keys()) if required else list(SUBJECTS.keys()))
-                        if cur.get("subject_code") and cur["subject_code"] not in opts:
-                            opts.append(cur["subject_code"])
-                        idx = opts.index(cur.get("subject_code") or "") if (cur.get("subject_code") or "") in opts else 0
-                        subj = st.selectbox("Asignatura", opts, index=idx, key=f"s{t}",
-                                            format_func=lambda x: f"{x} – {SUBJECTS.get(x,{}).get('name','')}" if x else "— vacío —")
-                    with c2:
-                        ropts = [""] + ROOMS
-                        ridx = ropts.index(cur.get("room") or "") if (cur.get("room") or "") in ropts else 0
-                        room = st.selectbox("Local", ropts, index=ridx, key=f"r{t}")
-                    with c3:
-                        def_prof = get_professor_override(subj) or SUBJECTS.get(subj, {}).get("default_prof", "") if subj else ""
-                        prof = st.text_input("Profesor", value=cur.get("professor") or def_prof, key=f"p{t}")
-                    new_data[t] = {"subject_code": subj or None, "room": room or None, "professor": prof or None}
-                    if room and subj and not room_free(week, day, t, room, exclude_group=group_id):
-                        st.warning(f"⚠️ Local **{room}** ya ocupado en este turno.")
-
-                if st.form_submit_button("💾 Guardar", type="primary", disabled=not can_edit()):
-                    if can_edit():
-                        for t, d in new_data.items():
-                            upsert_assignment(week, group_id, day, t, d["subject_code"], d["room"], d["professor"])
-                        st.success("Guardado")
-                        st.rerun()
-
-            if can_edit() and st.button("🗑️ Limpiar día"):
-                clear_group_day(week, group_id, day)
-                st.success("Día limpiado")
+        if auth.is_admin():
+            if sb.button("Precargar S13–S17"):
+                res = preload_all(list(WEEKS), only_if_empty=True)
+                flash("Precarga: " + ", ".join(f"{w}: {n}" for w, n in res.items()))
+                st.rerun()
+            if sb.button("Cargar profesores de la semana 12", help="Solo completa los que faltan; no sobrescribe."):
+                flash(f"{db.seed_staff(STAFF_SEED)} asignaciones de profesor cargadas")
                 st.rerun()
 
-    # ---- COLISIONES ----
-    with tab_objs[1]:
-        st.subheader("Colisiones de locales")
-        cols_found = detect_collisions(week)
-        if not cols_found:
-            st.success("✅ Sin colisiones")
+    A = db.get_assignments(week)
+    A_vis = [a for a in A if a["group_id"] in visible_groups]
+    show_flash()
+
+    names = ["📋 Planificar", "📅 Vista semanal", "⚠️ Alertas", "👨‍🏫 Profesores", "🙋 Solicitudes", "📤 Exportar"]
+    if auth.is_admin():
+        names += ["👥 Usuarios", "🔧 Estado"]
+    tabs = st.tabs(names)
+
+    with tabs[0]:
+        plan_tab(week, visible_groups, A, staff, requests_all)
+    with tabs[1]:
+        grid_tab(week, visible_groups, A, staff)
+    with tabs[2]:
+        alerts_tab(week, visible_groups, A, A_vis, staff, requests_all)
+    with tabs[3]:
+        staff_tab(visible_groups, staff)
+    with tabs[4]:
+        requests_tab(week, A, staff, requests_all, known)
+    with tabs[5]:
+        export_tab(week)
+    if auth.is_admin():
+        with tabs[6]:
+            users_tab(known)
+        with tabs[7]:
+            show_status_tab()
+
+
+# ---------------------------------------------------------------------------
+# PLANIFICAR
+# ---------------------------------------------------------------------------
+def plan_tab(week, visible_groups, A, staff, requests_all):
+    st.subheader("Planificación del horario")
+    st.caption(f"{WEEKS[week]['label']} · mañana 9:00 / 10:00 / 11:00")
+    if not visible_groups:
+        st.warning("No hay grupos visibles con los filtros actuales (2do año Provincias no tiene encuentros en S16–S17).")
+        return
+    c1, c2 = st.columns(2)
+    gid = c1.selectbox("Grupo", visible_groups, format_func=lambda g: f"{g} ({GROUPS[g]['type']})")
+    day = c2.selectbox("Día", GROUPS[gid]["days"], format_func=lambda d: day_label(week, d))
+    editable = auth.can_edit_group(gid)
+    if not editable:
+        st.info("Solo lectura para este grupo. Para pedir un cambio usa la pestaña **🙋 Solicitudes**.")
+
+    cov = logic.coverage(A, gid, week, day)
+    if cov:
+        cols = st.columns(min(len(cov), 6))
+        for i, (code, (h, n)) in enumerate(cov.items()):
+            cols[i % len(cols)].metric(code, f"{h}/{n}", delta="OK" if h == n else f"{h - n:+d}",
+                                       delta_color="off" if h == n else "inverse")
+    if week == "S13" and gid == "IDFT203" and day == "Martes":
+        st.warning("La tabla de frecuencias de origen suma solo 5 de 6 turnos este día; queda un turno libre.")
+
+    current = {a["turno"]: a for a in A if a["group_id"] == gid and a["day"] == day}
+    req = required_for(gid, week, day)
+    year = GROUPS[gid]["year"]
+    subj_opts = [""] + [*req, *[c for c, s in SUBJECTS.items() if year in s["years"] and c not in req]]
+    k = f"{week}_{gid}_{day}"
+
+    with st.form(f"form_{k}"):
+        new = {}
+        for t in range(1, 7):
+            cur = current.get(t, {})
+            st.markdown(f"**Turno {t}** · {TURNOS[t]['hora']}")
+            a, b, c = st.columns([2, 2, 3])
+            opts = list(subj_opts)
+            if cur.get("subject_code") and cur["subject_code"] not in opts:
+                opts.append(cur["subject_code"])
+            subj = a.selectbox("Asignatura", opts, key=f"s{t}_{k}", disabled=not editable,
+                               index=opts.index(cur.get("subject_code") or ""),
+                               format_func=lambda x: subject_label(x) if x else "— vacío —")
+            ropts = [""] + ROOMS + ([cur["room"]] if cur.get("room") and cur["room"] not in ROOMS else [])
+            room = b.selectbox("Local", ropts, key=f"r{t}_{k}", disabled=not editable,
+                               index=ropts.index(cur.get("room") or ""))
+            default = logic.staff_prof(staff, gid, cur.get("subject_code"))
+            prof = c.text_input("Profesor", value=cur.get("professor") or default, key=f"p{t}_{k}",
+                                disabled=not editable, placeholder="sin profesor asignado",
+                                help="Se toma de la pestaña Profesores. Escribe aquí solo para una sustitución puntual.")
+            new[t] = (subj, room, prof, default)
+        saved = st.form_submit_button("💾 Guardar", type="primary", disabled=not editable)
+
+    if saved and editable:
+        slots = {}
+        for t, (subj, room, prof, default) in new.items():
+            prof = prof.strip()
+            slots[t] = {"subject_code": subj or None, "room": room or None,
+                        "professor": None if (not subj or prof == default) else (prof or None)}
+        db.save_day(week, gid, day, slots)
+        flash("Guardado")
+        st.rerun()
+
+    # estado del día (sobre lo guardado)
+    day_rows = [a for a in A if a["day"] == day]
+    msgs = []
+    for a in (x for x in day_rows if x["group_id"] == gid and x.get("subject_code")):
+        if logic.is_missing_prof(a, staff):
+            msgs.append(f"❗ Turno {a['turno']} · {a['subject_code']}: sin profesor conocido")
+    for c in logic.room_collisions(day_rows):
+        if gid in c["groups"]:
+            msgs.append(f"🏫 Turno {c['turno']}: local **{c['room']}** compartido por {', '.join(c['groups'])} "
+                        f"({', '.join(c['subjects'])})")
+    for c in logic.prof_conflicts(day_rows, staff):
+        if gid in c["groups"]:
+            msgs.append(f"👤 Turno {c['turno']}: **{c['professor']}** en {', '.join(c['subjects'])} a la vez")
+    for h in logic.affectations_hit([a for a in day_rows if a["group_id"] == gid], staff, requests_all):
+        msgs.append(f"🙋 Turno {h['turno']}: {h['professor']} reportó una afectación ({h['reason']})")
+    if msgs:
+        st.warning("\n\n".join(msgs))
+    elif current:
+        st.success("Sin alertas en este día")
+
+    if editable:
+        c1, c2 = st.columns([1, 3])
+        ok = c2.checkbox("Confirmo limpiar este día", key=f"clr_{k}")
+        if c1.button("🗑️ Limpiar día", disabled=not ok, key=f"clrb_{k}"):
+            db.clear_group_day(week, gid, day)
+            flash("Día limpiado")
+            st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# VISTA SEMANAL
+# ---------------------------------------------------------------------------
+def grid_tab(week, visible_groups, A, staff):
+    st.subheader("Vista semanal por grupo")
+    if not visible_groups:
+        st.info("No hay grupos visibles.")
+        return
+    gid = st.selectbox("Grupo", visible_groups, key="grid_g", format_func=lambda g: f"{g} ({GROUPS[g]['type']})")
+    mine = auth.my_professor_name()
+    only_mine = st.checkbox(f"Solo mis turnos ({mine})", key="grid_mine") if mine else False
+    idx = {(a["day"], a["turno"]): a for a in A if a["group_id"] == gid}
+    days = GROUPS[gid]["days"]
+    rows = []
+    for t in range(1, 7):
+        row = {"Turno": t, "Hora": TURNOS[t]["hora"]}
+        for d in days:
+            a = idx.get((d, t))
+            txt = cell_text(a, staff)
+            if only_mine and a and logic.norm(mine) not in [logic.norm(p) for p in
+                                                           logic.split_profs(logic.effective_prof(a, staff))]:
+                txt = ""
+            row[day_label(week, d)] = txt
+        rows.append(row)
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+
+# ---------------------------------------------------------------------------
+# ALERTAS
+# ---------------------------------------------------------------------------
+def alerts_tab(week, visible_groups, A, A_vis, staff, requests_all):
+    vis = set(visible_groups)
+    rc = [c for c in logic.room_collisions(A) if vis & set(c["groups"])]
+    pc = [c for c in logic.prof_conflicts(A, staff) if vis & set(c["groups"])]
+    hits = [h for h in logic.affectations_hit(A, staff, requests_all) if h["group_id"] in vis]
+    nop = [a for a in A_vis if logic.is_missing_prof(a, staff)]
+    gaps = [g for g in logic.coverage_gaps(A, week) if g["group_id"] in vis]
+    m = st.columns(5)
+    m[0].metric("Colisiones de local", len(rc))
+    m[1].metric("Profesor duplicado", len(pc))
+    m[2].metric("Afectaciones", len(hits))
+    m[3].metric("Turnos sin profesor", len(nop))
+    m[4].metric("Turnos por completar", len(gaps))
+
+    def table(rows, title, cols):
+        if rows:
+            with st.expander(f"{title} ({len(rows)})", expanded=True):
+                st.dataframe(pd.DataFrame(rows)[cols], hide_index=True, width="stretch")
+
+    table([{"Día": day_label(week, c["day"]), "Turno": c["turno"], "Hora": TURNOS[c["turno"]]["hora"],
+            "Local": c["room"], "Grupos": ", ".join(c["groups"]), "Asignaturas": ", ".join(c["subjects"])}
+           for c in rc], "🏫 Colisiones de local", ["Día", "Turno", "Hora", "Local", "Grupos", "Asignaturas"])
+    table([{"Día": day_label(week, c["day"]), "Turno": c["turno"], "Profesor": c["professor"],
+            "Grupos": ", ".join(c["groups"]), "Asignaturas": ", ".join(c["subjects"])}
+           for c in pc], "👤 Profesor en dos asignaturas a la vez", ["Día", "Turno", "Profesor", "Grupos", "Asignaturas"])
+    table([{"Día": day_label(week, h["day"]), "Turno": h["turno"], "Grupo": h["group_id"], "Asignatura": h["subject"],
+            "Profesor": h["professor"], "Motivo": h["reason"]} for h in hits],
+          "🙋 Turnos que coinciden con una afectación", ["Día", "Turno", "Grupo", "Asignatura", "Profesor", "Motivo"])
+    by_subj = {}
+    for a in nop:
+        by_subj.setdefault(a["subject_code"], set()).add(a["group_id"])
+    table([{"Asignatura": subject_label(s), "Grupos": ", ".join(sorted(g)),
+            "Turnos": sum(1 for a in nop if a["subject_code"] == s)} for s, g in sorted(by_subj.items())],
+          "❗ Asignaturas sin profesor esta semana (se asignan en 👨‍🏫 Profesores)", ["Asignatura", "Grupos", "Turnos"])
+    table([{"Grupo": g["group_id"], "Día": day_label(week, g["day"]), "Asignatura": g["subject"],
+            "Programados": g["have"], "Requeridos": g["need"]} for g in gaps],
+          "📊 Turnos que no coinciden con la frecuencia", ["Grupo", "Día", "Asignatura", "Programados", "Requeridos"])
+    if not (rc or pc or hits or nop or gaps):
+        st.success("✅ Todo en orden para los grupos visibles")
+    if not A:
+        st.info("Esta semana está vacía: usa **Precargar esta semana** en la barra lateral.")
+    notes = DATA_NOTES.get("provincia", [])
+    if notes:
+        with st.expander("Avisos sobre los Excel de origen"):
+            for n in notes:
+                st.write("• " + n)
+            st.write("• 1er año: EF1 y SN intercambiados respecto a la tabla (EF1 corresponde a S13).")
+
+
+# ---------------------------------------------------------------------------
+# PROFESORES
+# ---------------------------------------------------------------------------
+def staff_tab(visible_groups, staff):
+    st.subheader("Profesor por grupo y asignatura")
+    st.caption("Lo que pongas aquí se aplica a todas las semanas. Dejar vacío = «sin profesor conocido». "
+               "Puede haber varios separados por « / ».")
+    if not staff and auth.is_admin():
+        st.info("Aún no hay profesores cargados: usa **Cargar profesores de la semana 12** en la barra lateral.")
+    need = needed_pairs()
+    rows = []
+    for gid in GROUPS:
+        if GROUPS[gid]["year"] not in auth.allowed_years():
+            continue
+        for s in need[gid]:
+            p = logic.staff_prof(staff, gid, s)
+            rows.append({"Grupo": gid, "Asignatura": s, "Nombre": SUBJECTS[s]["name"], "Profesor": p,
+                         "Sugerido": "" if p else " / ".join(suggestions(gid, s, staff)[:2]),
+                         "_edit": auth.can_edit_group(gid)})
+    df = pd.DataFrame(rows)
+    only_missing = st.checkbox("Mostrar solo los que no tienen profesor", value=bool((df["Profesor"] == "").any()))
+    view = df[df["Profesor"] == ""] if only_missing else df
+    st.metric("Sin profesor", int((df["Profesor"] == "").sum()), help="Pares grupo–asignatura sin profesor asignado")
+    if view.empty:
+        st.success("Todos tienen profesor asignado")
+        return
+    edited = st.data_editor(view.drop(columns="_edit"), hide_index=True, width="stretch", key=f"ed_{only_missing}",
+                            disabled=["Grupo", "Asignatura", "Nombre", "Sugerido"] if auth.can_edit() else True)
+    if auth.can_edit() and st.button("💾 Guardar profesores", type="primary"):
+        changes = []
+        for (i, r0), (_, r1) in zip(view.iterrows(), edited.iterrows()):
+            if (r1["Profesor"] or "").strip() != (r0["Profesor"] or "").strip() and r0["_edit"]:
+                changes.append({"group_id": r0["Grupo"], "subject_code": r0["Asignatura"],
+                                "professor": r1["Profesor"] or ""})
+        if changes:
+            db.set_staff(changes)
+            flash(f"{len(changes)} cambios guardados")
+            st.rerun()
         else:
-            st.error(f"{len(cols_found)} colisiones")
-            st.dataframe(pd.DataFrame([{
-                "Día": c["day"], "Turno": c["turno"], "Hora": TURNOS[c["turno"]]["hora"],
-                "Local": c["room"], "Grupos": ", ".join(c["groups"]),
-                "Asignaturas": ", ".join(c["subjects"]),
-            } for c in cols_found]), use_container_width=True, hide_index=True)
+            st.info("No hay cambios que guardar en tus grupos.")
+    if auth.can_edit():
+        with st.expander("Asignar a varios grupos a la vez"):
+            c1, c2 = st.columns(2)
+            subj = c1.selectbox("Asignatura", sorted(SUBJECTS), format_func=subject_label, key="bulk_s")
+            prof = c2.text_input("Profesor", key="bulk_p")
+            targets = [g for g in GROUPS if subj in need[g] and auth.can_edit_group(g)
+                       and not logic.staff_prof(staff, g, subj)]
+            st.caption("Se aplicará a los grupos sin profesor: " + (", ".join(targets) or "ninguno"))
+            if st.button("Asignar", disabled=not (prof.strip() and targets)):
+                db.set_staff([{"group_id": g, "subject_code": subj, "professor": prof} for g in targets])
+                flash(f"{subj}: {prof.strip()} asignado a {len(targets)} grupos")
+                st.rerun()
 
-        all_a = [a for a in get_assignments(week) if a["group_id"] in visible_groups]
-        if all_a:
-            df = pd.DataFrame(all_a)
-            df["hora"] = df["turno"].map(lambda t: TURNOS[t]["hora"])
-            df["asignatura"] = df["subject_code"].map(lambda c: SUBJECTS.get(c, {}).get("name", c) if c else "")
-            st.dataframe(df[["group_id", "day", "turno", "hora", "asignatura", "room", "professor"]],
-                         use_container_width=True, hide_index=True)
 
-    # ---- PROFESORES ----
-    with tab_objs[2]:
-        st.subheader("Profesores por asignatura")
-        if not can_edit():
-            st.info("Solo lectura")
-        for code, info in sorted(SUBJECTS.items(), key=lambda x: (x[1]["year"], x[0])):
-            if info["year"] not in years:
-                continue
-            current = get_professor_override(code) or info.get("default_prof", "")
-            new_val = st.text_input(f"{code} – {info['name']}", value=current, key=f"pe_{code}",
-                                    disabled=not can_edit())
-            if can_edit() and new_val != current:
-                set_professor_override(code, new_val)
+# ---------------------------------------------------------------------------
+# SOLICITUDES
+# ---------------------------------------------------------------------------
+def requests_tab(week, A, staff, requests_all, known):
+    st.subheader("Afectaciones y solicitudes de cambio")
+    me = auth.my_professor_name()
+    if auth.is_admin() or auth.can_edit():
+        who_opts = known
+    else:
+        who_opts = [me] if me else known
+    if not me and not auth.can_edit():
+        st.info("Indica quién eres en **Mi nombre en el horario** (barra lateral) para ver tus turnos.")
 
-    # ---- EXPORTAR ----
-    with tab_objs[3]:
-        st.subheader("Exportar a Excel")
-        if st.button("📥 Generar XLSX", type="primary"):
-            tmp = Path(tempfile.gettempdir()) / f"Horario_{week}_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
-            export_week(week, str(tmp))
-            with open(tmp, "rb") as f:
-                st.download_button("⬇️ Descargar", f, file_name=tmp.name,
-                                   mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-            st.success("Listo")
+    c1, c2 = st.columns(2)
+    with c1, st.form("aff_form", clear_on_submit=True):
+        st.markdown("**🙋 Reportar una afectación**")
+        st.caption("Avisa que no puedes en un día/turno; el coordinador lo verá al asignar.")
+        who = st.selectbox("Profesor", who_opts, index=who_opts.index(me) if me in who_opts else 0) if who_opts \
+            else st.text_input("Profesor")
+        w = st.selectbox("Semana", list(WEEKS), index=list(WEEKS).index(week), format_func=lambda k: WEEKS[k]["label"])
+        d = st.selectbox("Día", DAYS_ORDER, format_func=lambda x: x)
+        t = st.selectbox("Turno", [0, 1, 2, 3, 4, 5, 6],
+                         format_func=lambda x: "Todo el día" if x == 0 else f"Turno {x} · {TURNOS[x]['hora']}")
+        note = st.text_input("Motivo")
+        if st.form_submit_button("Enviar afectación") and who and note.strip():
+            db.add_request(kind="afectacion", professor=who, week=w, day=d, turno=t or None, note=note.strip(),
+                           created_by=my_uid(), created_by_name=my_name())
+            flash("Afectación registrada")
+            st.rerun()
+    with c2, st.form("chg_form", clear_on_submit=True):
+        st.markdown("**🔁 Solicitar cambio de un turno**")
+        mine = []
+        if me:
+            for a in A:
+                if a.get("subject_code") and logic.norm(me) in [logic.norm(p) for p in
+                                                               logic.split_profs(logic.effective_prof(a, staff))]:
+                    mine.append(a)
+        mine.sort(key=lambda a: (DAYS_ORDER.index(a["day"]), a["turno"]))
+        slot = st.selectbox("Mi turno", mine, format_func=lambda a: (
+            f"{day_label(week, a['day'])} · T{a['turno']} · {a['group_id']} · {a['subject_code']}")) if mine \
+            else None
+        if not mine:
+            st.caption(f"No tienes turnos asignados en {week} (o no has indicado tu nombre).")
+        note2 = st.text_input("¿Qué cambio necesitas y por qué?")
+        if st.form_submit_button("Enviar solicitud") and slot and note2.strip():
+            db.add_request(kind="cambio", professor=me, week=week, day=slot["day"], turno=slot["turno"],
+                           group_id=slot["group_id"], note=note2.strip(),
+                           created_by=my_uid(), created_by_name=my_name())
+            flash("Solicitud enviada al coordinador")
+            st.rerun()
 
-    # ---- USUARIOS (admin) ----
-    if is_admin():
-        with tab_objs[4]:
-            st.subheader("Gestión de usuarios")
-            st.markdown("Crea cuentas con contraseña inicial. Ellos podrán cambiarla después.")
+    st.markdown("---")
+    st.markdown("**Solicitudes registradas**")
+    mine_ids = {my_uid()}
+    visible = []
+    for r in requests_all:
+        gy = GROUPS.get(r.get("group_id") or "", {}).get("year")
+        if auth.can_edit():
+            if r["kind"] == "afectacion" or gy in auth.allowed_years():
+                visible.append(r)
+        elif r.get("created_by") in mine_ids or (me and logic.norm(r.get("professor")) == logic.norm(me)):
+            visible.append(r)
+    flt = st.radio("Estado", ["abierta", "todas"], horizontal=True)
+    visible = [r for r in visible if flt == "todas" or r["status"] == "abierta"]
+    if not visible:
+        st.caption("Nada por mostrar.")
+        return
+    st.dataframe(pd.DataFrame([{
+        "#": r["id"], "Tipo": "Afectación" if r["kind"] == "afectacion" else "Cambio", "Profesor": r["professor"],
+        "Semana": r["week"], "Día": r["day"], "Turno": r["turno"] or "todo el día", "Grupo": r["group_id"] or "",
+        "Detalle": r["note"], "Estado": r["status"], "Respuesta": r.get("response") or ""} for r in visible]),
+        hide_index=True, width="stretch")
+    if auth.can_edit():
+        with st.form("resolve_form", clear_on_submit=True):
+            rid = st.selectbox("Solicitud", [r["id"] for r in visible])
+            status = st.selectbox("Marcar como", ["atendida", "rechazada", "abierta"])
+            resp = st.text_input("Respuesta (opcional)")
+            if st.form_submit_button("Actualizar"):
+                db.resolve_request(rid, status, resp, my_name())
+                flash("Solicitud actualizada")
+                st.rerun()
+    elif me:
+        st.caption("Si la afectación ya no aplica, pide al coordinador que la marque como atendida.")
 
-            with st.form("create_user"):
-                c1, c2 = st.columns(2)
-                with c1:
-                    nu_email = st.text_input("Email")
-                    nu_name = st.text_input("Nombre completo")
-                with c2:
-                    nu_pass = st.text_input("Contraseña inicial", type="password")
-                    nu_role = st.selectbox("Rol", VALID_ROLES, format_func=lambda r: ROLE_LABELS.get(r, r))
-                if st.form_submit_button("Crear usuario"):
-                    if not nu_email or not nu_pass or not nu_name:
-                        st.error("Completa todos los campos")
-                    else:
-                        ok, msg = create_user(nu_email.strip(), nu_pass, nu_name.strip(), nu_role)
-                        if ok:
-                            st.success(msg)
-                        else:
-                            st.error(msg)
 
-            st.markdown("---")
-            st.markdown("**Usuarios existentes**")
-            users = list_users()
-            if users:
-                for u in users:
-                    cols = st.columns([3, 3, 2, 2])
-                    cols[0].write(u.get("full_name") or "")
-                    cols[1].write(u.get("email") or "")
-                    new_role = cols[2].selectbox(
-                        "Rol", VALID_ROLES,
-                        index=VALID_ROLES.index(u.get("role", "profesor")) if u.get("role") in VALID_ROLES else 0,
-                        key=f"role_{u['id']}",
-                        format_func=lambda r: ROLE_LABELS.get(r, r),
-                        label_visibility="collapsed",
-                    )
-                    if cols[3].button("Actualizar", key=f"upd_{u['id']}"):
-                        ok, msg = update_user_role(u["id"], new_role)
-                        st.toast(msg)
-                        st.rerun()
+# ---------------------------------------------------------------------------
+# EXPORTAR / USUARIOS / ESTADO
+# ---------------------------------------------------------------------------
+def export_tab(week):
+    st.subheader("Exportar a Excel")
+    if st.button("📥 Generar XLSX", type="primary"):
+        tmp = Path(tempfile.gettempdir()) / f"Horario_{week}_{datetime.now():%Y%m%d_%H%M}.xlsx"
+        export_week(week, str(tmp))
+        st.download_button("⬇️ Descargar", tmp.read_bytes(), file_name=tmp.name,
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def users_tab(known):
+    st.subheader("Gestión de usuarios")
+    st.markdown("Crea cuentas con contraseña inicial. Ellos podrán cambiarla después.")
+    with st.form("create_user"):
+        c1, c2 = st.columns(2)
+        email = c1.text_input("Email")
+        name = c1.text_input("Nombre completo")
+        pwd = c2.text_input("Contraseña inicial", type="password")
+        role = c2.selectbox("Rol", auth.VALID_ROLES, format_func=lambda r: auth.ROLE_LABELS.get(r, r))
+        pname = st.selectbox("Nombre en el horario (profesores)", [""] + known, format_func=lambda x: x or "— ninguno —")
+        if st.form_submit_button("Crear usuario"):
+            if not email or not pwd or not name:
+                st.error("Completa email, nombre y contraseña")
             else:
-                st.info("No se pudieron listar usuarios (¿falta SUPABASE_SERVICE_KEY?).")
+                ok, msg = auth.create_user(email.strip(), pwd, name.strip(), role, pname)
+                (st.success if ok else st.error)(msg)
+    st.markdown("---")
+    users = auth.list_users()
+    if not users:
+        st.info("No se pudieron listar usuarios (¿falta SUPABASE_SERVICE_KEY?).")
+    for u in users:
+        cols = st.columns([3, 3, 2, 2])
+        cols[0].write(u.get("full_name") or "")
+        cols[1].write(u.get("email") or "")
+        cur = u.get("role") if u.get("role") in auth.VALID_ROLES else "profesor"
+        new_role = cols[2].selectbox("Rol", auth.VALID_ROLES, index=auth.VALID_ROLES.index(cur), key=f"role_{u['id']}",
+                                     format_func=lambda r: auth.ROLE_LABELS.get(r, r), label_visibility="collapsed")
+        if cols[3].button("Actualizar", key=f"upd_{u['id']}"):
+            ok, msg = auth.update_user_role(u["id"], new_role)
+            flash(msg)
+            st.rerun()
 
-# ---------------------------------------------------------------------------
-# Router
-# ---------------------------------------------------------------------------
+
+def show_status_tab():
+    st.subheader("Estado de la persistencia")
+    st.caption("Comprueba que los datos se guardan y se leen de verdad en la base configurada.")
+    if st.button("▶️ Ejecutar diagnóstico", type="primary"):
+        res = db.diagnostics()
+        df = pd.DataFrame(res)
+        df.insert(0, "", df.pop("ok").map({True: "✅", False: "❌"}))
+        st.dataframe(df, hide_index=True, width="stretch")
+        if all(r["ok"] for r in res):
+            st.success("Persistencia correcta: se puede leer, escribir y borrar.")
+        else:
+            st.error("Hay pasos fallidos. Ejecuta `supabase_schema.sql` en el SQL Editor y revisa los Secrets "
+                     "(SUPABASE_URL, SUPABASE_KEY, SUPABASE_SERVICE_KEY, y USE_LOCAL_DB distinto de «true»).")
+
+
 if st.session_state.user is None:
     show_login()
 else:

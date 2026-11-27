@@ -1,132 +1,133 @@
 """
-Precarga de secuencias del Horario tipo + frecuencias para S13–S17.
-Los coordinadores pueden luego mover turnos libremente.
+Precarga del horario a largo plazo (S13–S17).
+
+- Habana: secuencia del horario tipo (1er año con EF1/SN ya intercambiados).
+- 2do año Provincias (L–V): se reparten los turnos requeridos de cada día en la secuencia habitual
+  (dobles seguidos en mañana/tarde); IDFT204 invierte mañana/tarde para no coincidir en laboratorio.
+- Si el turno 3 y el 4 coinciden en asignatura (partiría la clase el almuerzo), se reordena el día
+  conservando la dosificación.
+- Locales: se intenta el local por defecto del grupo y, si está ocupado en ese turno, el siguiente libre.
+- No toca grupos/días que ya tengan asignaturas (nunca pisa lo que editó un coordinador).
+- El profesor NO se copia al turno: se resuelve desde la tabla `staff`; así, asignar un profesor
+  a una asignatura sin profesor se propaga a todas las semanas.
 """
+from itertools import permutations
+from typing import Dict, List, Optional
 
-from data import GROUPS, SUBJECTS
-from db import upsert_assignment, get_assignments, clear_group_day
+from data import FREQ_PROV_2DO, GROUPS, SUBJECTS, TIPO_HABANA, group_active
+from db import get_assignments, upsert_assignments
 
-# Mapeo nombre completo -> código
-NAME_TO_CODE = {
-    "Álgebra": "AL",
-    "Matemática Discreta 1": "MD1",
-    "Intro. a la Programación 1": "IP1",
-    "Seguridad Nacional": "SN",
-    "Educación Física 1": "EF1",
-    "Intro. Cienc. Informáticas 1": "ICI1",
-    "Historia de Cuba": "HC",
-    "Matemática 1": "M1",
-    "Matemática Discreta 2": "MD2",
-    "Intro. a la Programación 2": "IP2",
-    "Economía Política": "EP",
-    "Proyecto de Invest. y Desarrollo 1": "PID1",
-    "Matemática 3": "M3",
-    "Estructura de Datos 2": "ED2",
-    "Arquitectura de Computadoras": "AC",
-    "Estudios en Ciencia, Tecnología y Sociedad": "ECTS",
-    "Educación Física 4": "EF4",
-    "Proyecto de Invest. y Desarrollo 2": "PID2",
-    "Ingeniería de Software 2": "ISW2",
-    "Inteligencia Artificial": "IA",
-    "Programación Web": "PW",
-    "Redes y Seguridad Informática": "RSI",
-    "Investigación de Operaciones": "IO",
-    "Proyecto de Invest. y Desarrollo 4": "PID4",
-}
+LAB_SUBJECTS = {"IP2", "ED1", "ED2"}
+LAB_PREF = {"IDFT201": "Lab.104", "IDFT202": "Lab.104", "IDFT203": "Lab.101", "IDFT204": "Lab.101",
+            "IDFT205": "Lab.102", "IDFT301": "L-101"}
+LABS = ["Lab.101", "Lab.102", "Lab.104", "L-101", "L-102"]
+CLASSROOMS = ["A-201", "A-203", "A-204", "A-205", "A-102", "S-201", "S-202", "S-301", "S-302"]
 
-# Secuencias exactas del Horario tipo (turno 1..6)
-# Solo el día de encuentro para Habana
-TIPO_HABANA = {
-    1: {  # 1er año – Martes
-        "S13": ["IP1", "IP1", "SN", "AL", "AL", "MD1"],
-        "S14": ["MD1", "MD1", "AL", "IP1", "IP1", "EF1"],
-        "S15": ["IP1", "IP1", "SN", "AL", "AL", "MD1"],
-        "S16": ["MD1", "MD1", "AL", "IP1", "IP1", "EF1"],
-        "S17": ["IP1", "IP1", "ICI1", "AL", "AL", "MD1"],
-    },
-    2: {  # 2do Habana – Miércoles
-        "S13": ["MD2", "MD2", "EP", "IP2", "IP2", "M1"],
-        "S14": ["M1", "M1", "MD2", "IP2", "IP2", "PID1"],
-        "S15": ["MD2", "MD2", "EP", "IP2", "IP2", "M1"],
-        "S16": ["M1", "M1", "MD2", "IP2", "IP2", "PID1"],  # approx from pattern
-        "S17": ["MD2", "MD2", "EP", "IP2", "IP2", "M1"],
-    },
-    3: {  # 3er – Miércoles
-        "S13": ["ED2", "ED2", "AC", "AC", "M3", "M3"],
-        "S14": ["M3", "M3", "AC", "ED2", "ED2", "EF4"],  # from tipo pattern
-        "S15": ["AC", "AC", "M3", "M3", "ED2", "ED2"],
-        "S16": ["M3", "M3", "AC", "ED2", "ED2", "PID2"],
-        "S17": ["ED2", "ED2", "AC", "AC", "M3", "M3"],
-    },
-    4: {  # 4to – Miércoles
-        "S13": ["IA", "IA", "IO", "ISW2", "ISW2", "PW"],
-        "S14": ["ISW2", "ISW2", "PW", "IA", "IA", "PID4"],
-        "S15": ["PW", "PW", "ISW2", "ISW2", "IA", "IA"],
-        "S16": ["ISW2", "ISW2", "PW", "IA", "IA", "IO"],
-        "S17": ["ISW2", "ISW2", "IA", "IA", "RSI", "RSI"],
-    },
-}
 
-# Locales por defecto por grupo (de horarios anteriores)
-DEFAULT_ROOMS = {
-    "IDFT101": "S-201",
-    "IDFT102": "A-203",
-    "IDFT201": "A-201",
-    "IDFT202": "A-203",
-    "IDFT203": "A-204",
-    "IDFT204": "A-205",
-    "IDFT205": "S-202",
-    "IDFT301": "A-204",
-    "IDFT401": "A-102",
-}
+def swap_halves(seq: List[Optional[str]]) -> List[Optional[str]]:
+    return seq[3:] + seq[:3]
+
+
+def avoid_lunch_split(seq: List[Optional[str]]) -> List[Optional[str]]:
+    """Si el turno 3 y el 4 son la misma asignatura (la clase quedaría partida por el almuerzo),
+    reordena los turnos del día SIN cambiar cuántos turnos tiene cada asignatura (dosificación).
+    Entre las ordenaciones válidas elige la que menos dobles separe y menos cambie respecto al original."""
+    if not (seq[2] and seq[2] == seq[3]):
+        return seq
+
+    def split_doubles(q):
+        n = 0
+        for c in {x for x in q if x}:
+            pos = [i for i, x in enumerate(q) if x == c]
+            if len(pos) == 2 and pos[1] - pos[0] != 1:
+                n += 1
+        return n
+
+    best, best_key = seq, None
+    for q in set(permutations(seq)):
+        if q[2] and q[2] == q[3]:
+            continue
+        # desempate: si hay que partir una asignatura, que sea en los turnos 3 y 6 (como en el horario tipo)
+        tidy = 0 if all(q[2] == c and q[5] == c for c in {x for x in q if x and q.count(x) == 2
+                                                           and abs(q.index(x) - (5 - q[::-1].index(x))) != 1}) else 1
+        key = (split_doubles(q), sum(a != b for a, b in zip(q, seq)), tidy, q)
+        if best_key is None or key < best_key:
+            best, best_key = list(q), key
+    return best
+
+
+def day_sequence(counts: Dict[str, int]) -> List[Optional[str]]:
+    """Reparte los turnos de un día en 6 posiciones: dobles seguidos (1-2 y 4-5), sencillos en 3 y 6."""
+    doubles = sorted((c for c, n in counts.items() if n >= 2), key=lambda c: (c not in LAB_SUBJECTS, c))
+    singles = [c for c, n in counts.items() if n == 1]
+    seq: List[Optional[str]] = [None] * 6
+    if len(doubles) >= 3:
+        pairs, spots = [(0, 1), (2, 3), (4, 5)], []
+    else:
+        pairs, spots = [(0, 1), (3, 4)], [2, 5]
+    for c, (i, j) in zip(doubles, pairs):
+        seq[i] = seq[j] = c
+    free = [i for i in (spots + [k for k in range(6) if k not in spots]) if seq[i] is None]
+    for c, i in zip(singles, free):
+        seq[i] = c
+    return seq
+
+
+def sequence_for(gid: str, week: str, day: str) -> List[Optional[str]]:
+    g = GROUPS[gid]
+    if g["type"] == "Provincia":
+        seq = day_sequence(FREQ_PROV_2DO.get(week, {}).get(day, {}))
+        seq = swap_halves(seq) if gid == "IDFT204" else seq
+    else:
+        seq = list(TIPO_HABANA[g["year"]][week])
+        seq = swap_halves(seq) if gid == "IDFT202" else seq
+    return avoid_lunch_split(seq)
+
+
+def pick_room(gid: str, subj: str, occupied: set) -> str:
+    default = GROUPS[gid]["default_room"]
+    if subj in LAB_SUBJECTS:
+        cands = [LAB_PREF.get(gid)] + LABS
+    else:
+        cands = [default] + CLASSROOMS
+    for r in cands:
+        if r and r not in occupied:
+            return r
+    return cands[0] or default
+
+
+def build_rows(week: str, only_if_empty: bool = True, existing: Optional[List[Dict]] = None) -> List[Dict]:
+    existing = existing if existing is not None else get_assignments(week)
+    filled = {(a["group_id"], a["day"]) for a in existing if a.get("subject_code")}
+    occupied: Dict[tuple, set] = {}
+    for a in existing:
+        if a.get("room") and a.get("subject_code") and (not only_if_empty or (a["group_id"], a["day"]) in filled):
+            occupied.setdefault((a["day"], a["turno"]), set()).add(a["room"])
+    rows = []
+    for gid, g in GROUPS.items():
+        if not group_active(gid, week):
+            continue
+        for day in g["days"]:
+            if only_if_empty and (gid, day) in filled:
+                continue
+            seq = sequence_for(gid, week, day)
+            if not any(seq):
+                continue
+            for t, code in enumerate(seq, 1):
+                room = None
+                if code:
+                    room = pick_room(gid, code, occupied.get((day, t), set()))
+                    occupied.setdefault((day, t), set()).add(room)
+                rows.append({"week": week, "group_id": gid, "day": day, "turno": t,
+                             "subject_code": code, "room": room, "professor": None})
+    return rows
 
 
 def preload_week(week: str, only_if_empty: bool = True) -> int:
-    """
-    Precarga la secuencia del horario tipo para la semana dada.
-    Si only_if_empty=True, no sobrescribe asignaciones ya existentes.
-    Returns number of slots written.
-    """
-    existing = get_assignments(week)
-    if only_if_empty and existing:
-        return 0
-
-    written = 0
-    for gid, ginfo in GROUPS.items():
-        year = ginfo["year"]
-        if ginfo["type"] == "Provincia":
-            # Provincias 2do: se dejan para que el coordinador las complete
-            # (la dosificación diaria está en FREQ_PROV_2DO)
-            continue
-
-        seq = TIPO_HABANA.get(year, {}).get(week)
-        if not seq:
-            continue
-
-        day = ginfo["days"][0]  # Martes o Miércoles
-        room = DEFAULT_ROOMS.get(gid, "")
-
-        for t, code in enumerate(seq, 1):
-            if not code:
-                continue
-            prof = SUBJECTS.get(code, {}).get("default_prof", "")
-            upsert_assignment(
-                week=week,
-                group_id=gid,
-                day=day,
-                turno=t,
-                subject_code=code,
-                room=room,
-                professor=prof,
-            )
-            written += 1
-
-    return written
+    rows = build_rows(week, only_if_empty)
+    upsert_assignments(rows)
+    return sum(1 for r in rows if r["subject_code"])
 
 
-def preload_all_remaining(only_if_empty: bool = True) -> dict:
-    """Precarga S13 a S17. Returns {week: slots_written}."""
-    result = {}
-    for week in ["S13", "S14", "S15", "S16", "S17"]:
-        result[week] = preload_week(week, only_if_empty=only_if_empty)
-    return result
+def preload_all(weeks: List[str], only_if_empty: bool = True) -> Dict[str, int]:
+    return {w: preload_week(w, only_if_empty) for w in weeks}

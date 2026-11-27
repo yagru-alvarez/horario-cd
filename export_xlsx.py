@@ -7,8 +7,9 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
 from openpyxl.utils import get_column_letter
 from typing import Dict, List
-from data import GROUPS, SUBJECTS, TURNOS, DAYS_ORDER, WEEKS
-from db import get_assignments
+import logic
+from data import GROUPS, SUBJECTS, TURNOS, DAYS_ORDER, WEEKS, group_active
+from db import get_assignments, get_staff
 
 
 def _styles():
@@ -47,6 +48,7 @@ def export_week(week: str, path: str) -> str:
     wb.remove(wb.active)
 
     assignments = get_assignments(week)
+    staff = get_staff()
     # index: (group_id, day, turno) -> assignment
     idx = {(a["group_id"], a["day"], a["turno"]): a for a in assignments}
 
@@ -56,7 +58,7 @@ def export_week(week: str, path: str) -> str:
     years = sorted(set(g["year"] for g in GROUPS.values()))
 
     for year in years:
-        groups_of_year = [gid for gid, g in GROUPS.items() if g["year"] == year]
+        groups_of_year = [gid for gid, g in GROUPS.items() if g["year"] == year and group_active(gid, week)]
         if not groups_of_year:
             continue
 
@@ -129,10 +131,15 @@ def export_week(week: str, path: str) -> str:
                     if day == "Miércoles" and val:
                         cell.fill = styles["mie_f"]
                 # professor column (take first non-empty)
-                prof = ""
-                if subjects_in_row:
-                    prof = subjects_in_row[0].get("professor") or ""
-                ws.cell(row, 8, prof).border = styles["thin"]
+                parts = []
+                for a_ in subjects_in_row:
+                    p_ = logic.effective_prof(a_, staff)
+                    parts.append(f"{a_['subject_code']}: {p_}" if p_ else f"{a_['subject_code']}: SIN PROFESOR")
+                cell_p = ws.cell(row, 8, "\n".join(dict.fromkeys(parts)))
+                cell_p.border = styles["thin"]
+                cell_p.alignment = styles["left"]
+                if any("SIN PROFESOR" in x for x in parts):
+                    cell_p.fill = styles["alert"]
                 row += 1
 
                 # room row
@@ -155,40 +162,47 @@ def export_week(week: str, path: str) -> str:
 
         ws.freeze_panes = "A3"
 
-    # Summary collisions sheet
-    from db import detect_collisions
-    collisions = detect_collisions(week)
+    # Hoja de alertas: colisiones de local y profesores duplicados
     wsR = wb.create_sheet("Resumen Colisiones")
-    for col, w in enumerate([12, 8, 12, 40, 12], 1):
+    for col, w in enumerate([12, 8, 22, 40, 20], 1):
         wsR.column_dimensions[get_column_letter(col)].width = w
-
     wsR.merge_cells("A1:E1")
     wsR["A1"] = f"RESUMEN COLISIONES — {week_info.get('label', week)}"
     wsR["A1"].font = styles["title"]
     wsR["A1"].fill = PatternFill("solid", fgColor="C00000")
     wsR["A1"].alignment = styles["center"]
-
-    headers = ["Día", "Turno", "Local", "Grupos / Asignaturas", "Estado"]
-    for c, h in enumerate(headers, 1):
+    for c, h in enumerate(["Día", "Turno", "Local / Profesor", "Grupos → Asignaturas", "Estado"], 1):
         cell = wsR.cell(3, c, h)
-        cell.font = styles["header"]
-        cell.fill = styles["header_fill"]
-        cell.alignment = styles["center"]
-        cell.border = styles["thin"]
-
+        cell.font, cell.fill, cell.alignment, cell.border = (
+            styles["header"], styles["header_fill"], styles["center"], styles["thin"])
+    found = ([(c, c["room"], "COLISIÓN DE LOCAL") for c in logic.room_collisions(assignments)] +
+             [(c, c["professor"], "PROFESOR DUPLICADO") for c in logic.prof_conflicts(assignments, staff)])
     r = 4
-    if not collisions:
+    if not found:
         wsR.cell(r, 1, "Sin colisiones detectadas").fill = styles["ok"]
-    else:
-        for col in collisions:
-            wsR.cell(r, 1, col["day"]).border = styles["thin"]
-            wsR.cell(r, 2, col["turno"]).border = styles["thin"]
-            wsR.cell(r, 3, col["room"]).border = styles["thin"]
-            wsR.cell(r, 4, f"{', '.join(col['groups'])} → {', '.join(col['subjects'])}").border = styles["thin"]
-            wsR.cell(r, 5, "COLISIÓN").border = styles["thin"]
-            for c in range(1, 6):
-                wsR.cell(r, c).fill = styles["alert"]
-            r += 1
+    for c_, who, state in found:
+        for col, v in enumerate([c_["day"], c_["turno"], who,
+                                 f"{', '.join(c_['groups'])} → {', '.join(c_['subjects'])}", state], 1):
+            cell = wsR.cell(r, col, v)
+            cell.border, cell.fill = styles["thin"], styles["alert"]
+        r += 1
+
+    # Hoja: turnos sin profesor conocido
+    wsP = wb.create_sheet("Sin profesor")
+    for col, w in enumerate([12, 14, 8, 36], 1):
+        wsP.column_dimensions[get_column_letter(col)].width = w
+    for c, h in enumerate(["Grupo", "Día", "Turno", "Asignatura"], 1):
+        cell = wsP.cell(1, c, h)
+        cell.font, cell.fill, cell.alignment = styles["header"], styles["header_fill"], styles["center"]
+    pr = 2
+    for a_ in sorted((x for x in assignments if logic.is_missing_prof(x, staff)),
+                     key=lambda x: (x["group_id"], DAYS_ORDER.index(x["day"]), x["turno"])):
+        for col, v in enumerate([a_["group_id"], a_["day"], a_["turno"],
+                                 SUBJECTS.get(a_["subject_code"], {}).get("name", a_["subject_code"])], 1):
+            wsP.cell(pr, col, v).border = styles["thin"]
+        pr += 1
+    if pr == 2:
+        wsP.cell(2, 1, "Todos los turnos tienen profesor").fill = styles["ok"]
 
     wb.save(path)
     return path

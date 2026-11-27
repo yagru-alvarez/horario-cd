@@ -150,7 +150,7 @@ def acc(name):
 
 S12 = {  # fuente: Horario_Semana_23-27_Nov_2026_Completo.xlsx (columna Asignaturas/Profesores)
     ("IDFT101", "IDFT102"): {
-        "AL": "A Yusdeny Pileta Serrano",
+        "AL": "Yusdeny Pileta Serrano",
         "MD1": "Frank Adivel Valero Lopez / Aime Maria Cordero Cabrera",
         "IP1": "Angel Fabra Torres / Felix Dariel Hernandez Perez",
         "SN": "Armando Leyva Perez"},

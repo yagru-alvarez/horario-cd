@@ -123,6 +123,17 @@ create trigger on_auth_user_created
   for each row execute procedure public.handle_new_user();
 
 -- ------------------------------------------------------------------
+-- Permisos de la API. En proyectos nuevos de Supabase las tablas creadas por SQL
+-- no concedían permisos a service_role y la app recibía "permission denied" (42501).
+-- ------------------------------------------------------------------
+grant usage on schema public to service_role, authenticated;
+grant all on all tables in schema public to service_role;
+grant all on all sequences in schema public to service_role;
+grant select on public.profiles, public.assignments, public.staff, public.requests to authenticated;
+alter default privileges in schema public grant all on tables to service_role;
+alter default privileges in schema public grant all on sequences to service_role;
+
+-- ------------------------------------------------------------------
 -- SOLO si NO vas a configurar SUPABASE_SERVICE_KEY en los Secrets
 -- (la app escribiría con la sesión del usuario): descomenta este bloque.
 -- Es menos seguro: cualquier usuario autenticado podría escribir.

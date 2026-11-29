@@ -22,6 +22,11 @@ App Streamlit + Supabase Auth para planificar horarios de la carrera Ingeniería
   (EF1 y SN intercambiados en 1.er año; EF1 = S13). Frecuencias y secuencias coinciden en las 20 combinaciones año×semana.
 - **Grupos**: 1.er año Habana (IDFT101/102) martes; 2.º Habana (201/202), 3.º (301) y 4.º (401) miércoles;
   2.º Provincias (203/204/205) lunes a viernes, solo S13–S15.
+- **Guardado automático** en Planificar: cada cambio de asignatura, local o profesor se guarda al instante; al elegir la
+  asignatura se carga el profesor asignado y se propone un local libre. El selector de profesor lista primero el asignado,
+  luego sugeridos y el resto, y admite escribir un nombre nuevo. ⬆️⬇️ mueve el turno completo.
+- **Dosificación semanal**: cada asignatura tiene un total de turnos por semana y por grupo (se puede mover entre días);
+  exceder el total se rechaza (solo vicedecano/decana pueden autorizar una excepción).
 - **Precarga variable**: respeta la dosificación; evita la misma asignatura en turnos 3 y 4 (almuerzo); evita
   colisiones de local; nunca pisa lo editado. Todo se puede reordenar después.
 - **Profesores** por (grupo, asignatura) en la tabla `staff`, tomados del horario de la semana 12. Lo no operativo queda

@@ -3,7 +3,7 @@ import re
 import unicodedata
 from typing import Dict, List, Optional
 
-from data import GROUPS, required_for
+from data import GROUPS, required_week
 
 
 def norm(s: Optional[str]) -> str:
@@ -84,26 +84,32 @@ def affectations_hit(assignments: List[Dict], staff: Dict, requests: List[Dict])
     return out
 
 
-def coverage(assignments: List[Dict], gid: str, week: str, day: str) -> Dict[str, tuple]:
-    """{asignatura: (programados, requeridos)} para un grupo y día."""
-    need = required_for(gid, week, day)
+def coverage_week(assignments: List[Dict], gid: str, week: str) -> Dict[str, tuple]:
+    """{asignatura: (programados, requeridos)} para todo el grupo en la semana."""
+    need = required_week(gid, week)
     have: Dict[str, int] = {}
     for a in assignments:
-        if a["group_id"] == gid and a["day"] == day and a.get("subject_code"):
+        if a["group_id"] == gid and a.get("subject_code"):
             have[a["subject_code"]] = have.get(a["subject_code"], 0) + 1
     return {c: (have.get(c, 0), need.get(c, 0)) for c in dict.fromkeys([*need, *have])}
 
 
+def over_dosage(assignments: List[Dict], gid: str, week: str) -> Dict[str, tuple]:
+    """Asignaturas del grupo con más turnos en la semana de los que le corresponden: {código: (tiene, necesita)}."""
+    if not required_week(gid, week):
+        return {}
+    return {c: (h, n) for c, (h, n) in coverage_week(assignments, gid, week).items() if h > n}
+
+
 def coverage_gaps(assignments: List[Dict], week: str) -> List[Dict]:
-    """Grupos/días donde lo programado no coincide con los turnos requeridos."""
+    """Grupos donde lo programado en la semana no coincide con la dosificación semanal."""
     out = []
-    for gid, g in GROUPS.items():
-        for day in g["days"]:
-            if not required_for(gid, week, day):
-                continue
-            for c, (h, n) in coverage(assignments, gid, week, day).items():
-                if h != n:
-                    out.append({"group_id": gid, "day": day, "subject": c, "have": h, "need": n})
+    for gid in GROUPS:
+        if not required_week(gid, week):
+            continue
+        for c, (h, n) in coverage_week(assignments, gid, week).items():
+            if h != n:
+                out.append({"group_id": gid, "subject": c, "have": h, "need": n})
     return out
 
 

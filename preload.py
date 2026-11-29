@@ -7,7 +7,7 @@ Precarga del horario a largo plazo (S13–S17).
 - Si el turno 3 y el 4 coinciden en asignatura (partiría la clase el almuerzo), se reordena el día
   conservando la dosificación.
 - Locales: se intenta el local por defecto del grupo y, si está ocupado en ese turno, el siguiente libre.
-- No toca grupos/días que ya tengan asignaturas (nunca pisa lo que editó un coordinador).
+- No toca grupos que ya tengan asignaturas esa semana (nunca pisa lo que editó un coordinador).
 - El profesor NO se copia al turno: se resuelve desde la tabla `staff`; así, asignar un profesor
   a una asignatura sin profesor se propaga a todas las semanas.
 """
@@ -98,18 +98,18 @@ def pick_room(gid: str, subj: str, occupied: set) -> str:
 
 def build_rows(week: str, only_if_empty: bool = True, existing: Optional[List[Dict]] = None) -> List[Dict]:
     existing = existing if existing is not None else get_assignments(week)
-    filled = {(a["group_id"], a["day"]) for a in existing if a.get("subject_code")}
+    filled = {a["group_id"] for a in existing if a.get("subject_code")}   # grupos que ya tienen turnos esta semana
     occupied: Dict[tuple, set] = {}
     for a in existing:
-        if a.get("room") and a.get("subject_code") and (not only_if_empty or (a["group_id"], a["day"]) in filled):
+        if a.get("room") and a.get("subject_code") and (not only_if_empty or a["group_id"] in filled):
             occupied.setdefault((a["day"], a["turno"]), set()).add(a["room"])
     rows = []
     for gid, g in GROUPS.items():
         if not group_active(gid, week):
             continue
+        if only_if_empty and gid in filled:   # dosificación semanal: no se repuebla lo que un coordinador movió o vació
+            continue
         for day in g["days"]:
-            if only_if_empty and (gid, day) in filled:
-                continue
             seq = sequence_for(gid, week, day)
             if not any(seq):
                 continue

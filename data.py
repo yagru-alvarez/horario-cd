@@ -102,5 +102,14 @@ def required_for(gid: str, week: str, day: str) -> dict:
     return FREQ_HABANA.get(g["year"], {}).get(week, {})
 
 
+def required_week(gid: str, week: str) -> dict:
+    """Turnos que le corresponden a cada asignatura en toda la semana del grupo (dosificación semanal)."""
+    tot: dict = {}
+    for d in GROUPS[gid]["days"]:
+        for c, n in required_for(gid, week, d).items():
+            tot[c] = tot.get(c, 0) + n
+    return tot
+
+
 def subject_label(code: str) -> str:
     return f"{code} – {SUBJECTS[code]['name']}" if code in SUBJECTS else (code or "")

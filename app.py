@@ -3,8 +3,10 @@ Horario FTE · UCI — planificación de horarios por año.
 Streamlit + Supabase (Auth y datos).
 """
 import tempfile
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from zlib import crc32
 
 import pandas as pd
 import streamlit as st
@@ -14,9 +16,9 @@ import config
 import db
 import logic
 from data import (DATA_NOTES, DAYS_ORDER, FREQ_HABANA, FREQ_PROV_2DO, GROUPS, ROOMS, STAFF_HINTS, STAFF_SEED,
-                  SUBJECTS, TURNOS, WEEKS, day_label, group_active, required_for, subject_label)
+                  SUBJECTS, TURNOS, WEEKS, day_label, group_active, required_for, required_week, subject_label)
 from export_xlsx import export_week
-from preload import preload_all, preload_week
+from preload import pick_room, preload_all, preload_week
 
 st.set_page_config(page_title="Horario FTE · UCI", page_icon="📅", layout="wide",
                    initial_sidebar_state="expanded")
@@ -190,7 +192,7 @@ def show_app():
     tabs = st.tabs(names)
 
     with tabs[0]:
-        plan_tab(week, visible_groups, A, staff, requests_all)
+        plan_tab(week, visible_groups, A, staff, requests_all, known)
     with tabs[1]:
         grid_tab(week, visible_groups, A, staff)
     with tabs[2]:
@@ -211,7 +213,75 @@ def show_app():
 # ---------------------------------------------------------------------------
 # PLANIFICAR
 # ---------------------------------------------------------------------------
-def plan_tab(week, visible_groups, A, staff, requests_all):
+def prof_options(gid, subj, staff, known, current_value=""):
+    """Profesores para el selector: primero el asignado, luego sugeridos y al final el resto."""
+    assigned = logic.staff_prof(staff, gid, subj)
+    ordered = [assigned, *logic.split_profs(assigned), current_value,
+               *[p for sug in suggestions(gid, subj, staff) for p in [sug, *logic.split_profs(sug)]], *known]
+    out, seen = [], set()
+    for p in ordered:
+        if p and logic.norm(p) not in seen:
+            seen.add(logic.norm(p))
+            out.append(p)
+    return out
+
+
+def _upsert_slot(week, gid, day, t, subj, room, prof):
+    db.upsert_assignments([{"week": week, "group_id": gid, "day": day, "turno": t,
+                            "subject_code": subj, "room": room, "professor": prof}])
+
+
+def on_slot_change(field, week, gid, day, t, kk, pkey):
+    """Guarda al instante el turno que se acaba de tocar (asignatura, local o profesor)."""
+    ss = st.session_state
+    if not auth.can_edit_group(gid):
+        return
+    allrows, staff = db.get_assignments(week), db.get_staff()
+    mine = [a for a in allrows if a["group_id"] == gid]
+    cur = next((a for a in mine if a["day"] == day and a["turno"] == t), {})
+    skey, rkey = f"s{t}_{kk}", f"r{t}_{kk}"
+    k = kk.rsplit("_", 1)[0]
+    subj, room = ss.get(skey) or None, ss.get(rkey) or None
+    default = logic.staff_prof(staff, gid, subj)
+    override = cur.get("professor")
+    if field == "subject":
+        if subj and not ss.get(f"exc_{week}_{gid}"):
+            sim = [a for a in mine if not (a["day"] == day and a["turno"] == t)]
+            over = logic.over_dosage([*sim, {"group_id": gid, "day": day, "turno": t, "subject_code": subj}], gid, week)
+            if over:
+                ss[f"ver_{k}"] = ss.get(f"ver_{k}", 0) + 1     # se deshace: los campos se releen de la BD
+                c_, (n, need) = next(iter(over.items()))
+                ss["_plan_err"] = (gid, f"No se cambió: {c_} quedaría con {n} turnos esta semana y le corresponden "
+                                        f"{need}. Quita antes otro turno de {c_} (puede ser de otro día).")
+                return
+        override = None                                          # el profesor se carga desde la asignatura
+        if subj and not room:                                    # y se propone un local libre
+            busy = {a["room"] for a in allrows if a["day"] == day and a["turno"] == t and a.get("room")
+                    and a.get("subject_code") and a["group_id"] != gid}
+            room = pick_room(gid, subj, busy)
+    elif field == "prof":
+        val = ss.get(pkey)
+        override = None if (not subj or not val or val == default) else val
+    _upsert_slot(week, gid, day, t, subj, room, override)
+    if field == "subject":
+        ss[f"ver_{k}"] = ss.get(f"ver_{k}", 0) + 1         # relee profesor y local propuestos
+    ss.pop("_plan_err", None)
+    st.toast("Guardado ✓", icon="✅")
+
+
+def on_move(week, gid, day, a, b, k):
+    rows = db.get_assignments(week, gid)
+    pick = lambda t: next((x for x in rows if x["day"] == day and x["turno"] == t), {})  # noqa: E731
+    ra, rb = pick(a), pick(b)
+    keep = lambda r: (r.get("subject_code"), r.get("room"), r.get("professor"))          # noqa: E731
+    _upsert_slot(week, gid, day, a, *keep(rb))
+    _upsert_slot(week, gid, day, b, *keep(ra))
+    st.session_state[f"ver_{k}"] = st.session_state.get(f"ver_{k}", 0) + 1
+    st.session_state.pop("_plan_err", None)
+    st.toast("Turno movido ✓", icon="✅")
+
+
+def plan_tab(week, visible_groups, A, staff, requests_all, known):
     st.subheader("Planificación del horario")
     st.caption(f"{WEEKS[week]['label']} · mañana 9:00 / 10:00 / 11:00")
     if not visible_groups:
@@ -224,76 +294,61 @@ def plan_tab(week, visible_groups, A, staff, requests_all):
     if not editable:
         st.info("Solo lectura para este grupo. Para pedir un cambio usa la pestaña **🙋 Solicitudes**.")
 
-    cov = logic.coverage(A, gid, week, day)
+    cov = logic.coverage_week(A, gid, week)
     if cov:
-        cols = st.columns(min(len(cov), 6))
+        st.caption("Dosificación de la semana (programados / requeridos, todos los días del grupo)")
+        cols = st.columns(min(len(cov), 7))
         for i, (code, (h, n)) in enumerate(cov.items()):
             cols[i % len(cols)].metric(code, f"{h}/{n}", delta="OK" if h == n else f"{h - n:+d}",
                                        delta_color="off" if h == n else "inverse")
-    if week == "S13" and gid == "IDFT203" and day == "Martes":
-        st.warning("La tabla de frecuencias de origen suma solo 5 de 6 turnos este día; queda un turno libre.")
+    if week == "S13" and GROUPS[gid]["type"] == "Provincia":
+        st.info("La tabla de origen suma 29 de 30 turnos esta semana en provincias: queda un turno libre.")
 
     current = {a["turno"]: a for a in A if a["group_id"] == gid and a["day"] == day}
-    req = required_for(gid, week, day)
     year = GROUPS[gid]["year"]
-    subj_opts = [""] + [*req, *[c for c, s in SUBJECTS.items() if year in s["years"] and c not in req]]
+    wk_need = required_week(gid, week)
+    subj_opts = [""] + [*wk_need, *[c for c, s in SUBJECTS.items() if year in s["years"] and c not in wk_need]]
     k = f"{week}_{gid}_{day}"
-    kk = f"{k}_{st.session_state.get(f'ver_{k}', 0)}"   # cambia tras cada guardado: los campos se releen de la BD
+    kk = f"{k}_{st.session_state.get(f'ver_{k}', 0)}"   # cambia al mover/limpiar: los campos se releen de la BD
 
-    st.caption("Se guarda al pulsar 💾 Guardar o al mover un turno con ⬆️⬇️ (el turno viaja entero: asignatura, "
-               "local y profesor). Exportar y el resto de pestañas usan lo guardado.")
-    with st.form(f"form_{kk}"):
-        new, move = {}, None
-        for t in range(1, 7):
-            cur = current.get(t, {})
-            st.markdown(f"**Turno {t}** · {TURNOS[t]['hora']}")
-            a, b, c, up, dn = st.columns([4, 3, 5, 1, 1])
-            opts = list(subj_opts)
-            if cur.get("subject_code") and cur["subject_code"] not in opts:
-                opts.append(cur["subject_code"])
-            subj = a.selectbox("Asignatura", opts, key=f"s{t}_{kk}", disabled=not editable,
-                               index=opts.index(cur.get("subject_code") or ""), label_visibility="collapsed",
-                               format_func=lambda x: subject_label(x) if x else "— vacío —")
-            ropts = [""] + ROOMS + ([cur["room"]] if cur.get("room") and cur["room"] not in ROOMS else [])
-            room = b.selectbox("Local", ropts, key=f"r{t}_{kk}", disabled=not editable,
-                               index=ropts.index(cur.get("room") or ""), label_visibility="collapsed",
-                               format_func=lambda x: x or "— sin local —")
-            default = logic.staff_prof(staff, gid, cur.get("subject_code"))
-            prof = c.text_input("Profesor", value=cur.get("professor") or default, key=f"p{t}_{kk}",
-                                disabled=not editable, placeholder="sin profesor asignado",
-                                label_visibility="collapsed",
-                                help="Se toma de la pestaña Profesores. Escribe aquí solo para una sustitución puntual.")
-            new[t] = (subj, room, prof, default)
-            if up.form_submit_button("⬆️", key=f"up{t}_{kk}", disabled=not editable or t == 1, help="Subir turno"):
-                move = (t, t - 1)
-            if dn.form_submit_button("⬇️", key=f"dn{t}_{kk}", disabled=not editable or t == 6, help="Bajar turno"):
-                move = (t, t + 1)
-        exception = st.checkbox("Permitir exceder la dosificación (excepción autorizada)", key=f"exc_{kk}") \
-            if editable and auth.is_admin() else False
-        saved = st.form_submit_button("💾 Guardar", type="primary", disabled=not editable)
+    if editable and auth.is_admin():
+        st.checkbox("Permitir exceder la dosificación semanal (excepción autorizada)", key=f"exc_{week}_{gid}")
+    err = st.session_state.get("_plan_err")
+    if err and err[0] == gid:
+        st.error(err[1])
+    st.caption("Cada cambio se guarda al instante. ⬆️⬇️ mueve el turno completo (asignatura, local y profesor).")
 
-    if editable and (saved or move):
-        slots = {}
-        for t, (subj, room, prof, default) in new.items():
-            prof = prof.strip()
-            slots[t] = {"subject_code": subj or None, "room": room or None,
-                        "professor": None if (not subj or prof == default) else (prof or None)}
-        if move:
-            slots[move[0]], slots[move[1]] = slots[move[1]], slots[move[0]]
-        counts = {}
-        for d_ in slots.values():
-            if d_["subject_code"]:
-                counts[d_["subject_code"]] = counts.get(d_["subject_code"], 0) + 1
-        over = {c_: (n, req.get(c_, 0)) for c_, n in counts.items() if req and n > req.get(c_, 0)}
-        if over and not exception:
-            st.error("No se guardó: la dosificación de este día no lo permite → " + "; ".join(
-                f"**{c_}** tiene {n} turnos y le corresponden {need}" for c_, (n, need) in over.items())
-                + ". Cambia a la vez otro turno de esa asignatura por la que falte.")
+    for t in range(1, 7):
+        cur = current.get(t, {})
+        st.markdown(f"**Turno {t}** · {TURNOS[t]['hora']}")
+        a, b, c, up, dn = st.columns([4, 3, 5, 1, 1])
+        opts = list(subj_opts)
+        if cur.get("subject_code") and cur["subject_code"] not in opts:
+            opts.append(cur["subject_code"])
+        default = logic.staff_prof(staff, gid, cur.get("subject_code"))
+        pkey = f"p{t}_{kk}_{cur.get('subject_code') or '-'}_{crc32(default.encode()) % 10000}"
+        cb = ("subject", week, gid, day, t, kk, pkey)
+        a.selectbox("Asignatura", opts, key=f"s{t}_{kk}", disabled=not editable, label_visibility="collapsed",
+                    index=opts.index(cur.get("subject_code") or ""), on_change=on_slot_change, args=cb,
+                    format_func=lambda x: subject_label(x) if x else "— vacío —")
+        ropts = [""] + ROOMS + ([cur["room"]] if cur.get("room") and cur["room"] not in ROOMS else [])
+        b.selectbox("Local", ropts, key=f"r{t}_{kk}", disabled=not editable, label_visibility="collapsed",
+                    index=ropts.index(cur.get("room") or ""), on_change=on_slot_change, args=("room", *cb[1:]),
+                    format_func=lambda x: x or "— sin local —")
+        if cur.get("subject_code"):
+            value = cur.get("professor") or default
+            popts = prof_options(gid, cur["subject_code"], staff, known, value)
+            c.selectbox("Profesor", popts, key=pkey, disabled=not editable, label_visibility="collapsed",
+                        index=popts.index(value) if value else None, accept_new_options=True,
+                        placeholder="❗ sin profesor: elige o escribe uno", on_change=on_slot_change,
+                        args=("prof", *cb[1:]))
         else:
-            db.save_day(week, gid, day, slots)
-            st.session_state[f"ver_{k}"] = st.session_state.get(f"ver_{k}", 0) + 1
-            flash("Turno movido y guardado" if move else "Guardado")
-            st.rerun()
+            c.selectbox("Profesor", [], key=pkey, disabled=True, label_visibility="collapsed", index=None,
+                        placeholder="Elige primero la asignatura")
+        up.button("⬆️", key=f"up{t}_{kk}", disabled=not editable or t == 1, help="Subir turno",
+                  on_click=on_move, args=(week, gid, day, t, t - 1, k))
+        dn.button("⬇️", key=f"dn{t}_{kk}", disabled=not editable or t == 6, help="Bajar turno",
+                  on_click=on_move, args=(week, gid, day, t, t + 1, k))
 
     # estado del día (sobre lo guardado)
     day_rows = [a for a in A if a["day"] == day]
@@ -391,9 +446,9 @@ def alerts_tab(week, visible_groups, A, A_vis, staff, requests_all):
     table([{"Asignatura": subject_label(s), "Grupos": ", ".join(sorted(g)),
             "Turnos": sum(1 for a in nop if a["subject_code"] == s)} for s, g in sorted(by_subj.items())],
           "❗ Asignaturas sin profesor esta semana (se asignan en 👨‍🏫 Profesores)", ["Asignatura", "Grupos", "Turnos"])
-    table([{"Grupo": g["group_id"], "Día": day_label(week, g["day"]), "Asignatura": g["subject"],
+    table([{"Grupo": g["group_id"], "Asignatura": g["subject"],
             "Programados": g["have"], "Requeridos": g["need"]} for g in gaps],
-          "📊 Turnos que no coinciden con la frecuencia", ["Grupo", "Día", "Asignatura", "Programados", "Requeridos"])
+          "📊 Dosificación semanal incompleta o excedida", ["Grupo", "Asignatura", "Programados", "Requeridos"])
     if not (rc or pc or hits or nop or gaps):
         st.success("✅ Todo en orden para los grupos visibles")
     if not A:
@@ -432,7 +487,7 @@ def staff_tab(visible_groups, staff):
     if view.empty:
         st.success("Todos tienen profesor asignado")
         return
-    edited = st.data_editor(view.drop(columns="_edit"), hide_index=True, width="stretch", key=f"ed_{only_missing}",
+    edited = st.data_editor(view.drop(columns="_edit"), hide_index=True, width="stretch", key=f"ed_{only_missing}_{st.session_state.get('ed_ver', 0)}",
                             disabled=["Grupo", "Asignatura", "Nombre", "Sugerido"] if auth.can_edit() else True)
     if auth.can_edit() and st.button("💾 Guardar profesores", type="primary"):
         changes = []
@@ -442,6 +497,7 @@ def staff_tab(visible_groups, staff):
                                 "professor": r1["Profesor"] or ""})
         if changes:
             db.set_staff(changes)
+            st.session_state["ed_ver"] = st.session_state.get("ed_ver", 0) + 1
             flash(f"{len(changes)} cambios guardados")
             st.rerun()
         else:
@@ -456,6 +512,7 @@ def staff_tab(visible_groups, staff):
             st.caption("Se aplicará a los grupos sin profesor: " + (", ".join(targets) or "ninguno"))
             if st.button("Asignar", disabled=not (prof.strip() and targets)):
                 db.set_staff([{"group_id": g, "subject_code": subj, "professor": prof} for g in targets])
+                st.session_state["ed_ver"] = st.session_state.get("ed_ver", 0) + 1
                 flash(f"{subj}: {prof.strip()} asignado a {len(targets)} grupos")
                 st.rerun()
 
@@ -550,8 +607,7 @@ def requests_tab(week, A, staff, requests_all, known):
 # ---------------------------------------------------------------------------
 def export_tab(week):
     st.subheader("Exportar a Excel")
-    st.caption("El Excel refleja lo que está guardado en la base de datos. Si tienes cambios sin guardar en "
-               "Planificar, pulsa 💾 Guardar antes de generarlo.")
+    st.caption("El Excel refleja lo guardado en la base de datos, y todo cambio en Planificar se guarda al instante.")
     if st.button("📥 Generar XLSX", type="primary"):
         tmp = Path(tempfile.gettempdir()) / f"Horario_{week}_{datetime.now():%Y%m%d_%H%M}.xlsx"
         export_week(week, str(tmp))

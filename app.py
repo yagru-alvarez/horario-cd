@@ -16,9 +16,10 @@ import config
 import db
 import logic
 from data import (DATA_NOTES, DAYS_ORDER, FREQ_HABANA, FREQ_PROV_2DO, GROUPS, ROOMS, STAFF_HINTS, STAFF_SEED,
-                  SUBJECTS, TURNOS, WEEKS, day_label, group_active, required_for, required_week, subject_label)
+                  SUBJECTS, TURNOS, WEEKS, day_label, group_active, is_locked, locked_turnos, required_for,
+                  required_week, subject_label)
 from export_xlsx import export_week
-from preload import pick_room, preload_all, preload_week
+from preload import pick_room, preload_all, preload_week, rebuild_group_week
 
 st.set_page_config(page_title="Horario FTE · UCI", page_icon="📅", layout="wide",
                    initial_sidebar_state="expanded")
@@ -159,7 +160,7 @@ def show_app():
             st.rerun()
     sb.markdown("---")
 
-    week = sb.selectbox("Semana", list(WEEKS), format_func=lambda k: WEEKS[k]["label"])
+    week = sb.selectbox("Semana", list(WEEKS), format_func=lambda k: WEEKS[k]["label"], key="week_sel")
     years = auth.allowed_years()
     year_filter = sb.multiselect("Años", years, default=years)
     type_filter = sb.multiselect("Tipo", ["Habana", "Provincia"], default=["Habana", "Provincia"])
@@ -180,6 +181,18 @@ def show_app():
                 st.rerun()
             if sb.button("Cargar profesores de la semana 12", help="Solo completa los que faltan; no sobrescribe."):
                 flash(f"{db.seed_staff(STAFF_SEED)} asignaciones de profesor cargadas")
+                st.rerun()
+
+    if auth.can_edit():
+        with sb.expander("Rehacer un grupo desde la precarga"):
+            st.caption("Reemplaza TODO lo programado de ese grupo en la semana elegida por la secuencia predefinida "
+                       "(úsalo cuando cambie la dosificación).")
+            opts_g = [g for g in GROUPS if auth.can_edit_group(g) and group_active(g, week)]
+            g_sel = st.selectbox("Grupo", opts_g, key="rebuild_g") if opts_g else None
+            sure = st.checkbox("Entiendo que se reemplaza lo actual", key="rebuild_ok")
+            if st.button("Rehacer", disabled=not (g_sel and sure), key="rebuild_btn"):
+                n = rebuild_group_week(g_sel, week)
+                flash(f"{g_sel} · {week}: {n} turnos rehechos")
                 st.rerun()
 
     A = db.get_assignments(week)
@@ -236,12 +249,19 @@ def on_slot_change(field, week, gid, day, t, kk, pkey):
     ss = st.session_state
     if not auth.can_edit_group(gid):
         return
+    locked = is_locked(gid, week, day, t)
+    if locked and field == "subject":                         # predefinido: se descarta y se relee de la BD
+        k0 = kk.rsplit("_", 1)[0]
+        ss[f"ver_{k0}"] = ss.get(f"ver_{k0}", 0) + 1
+        return
     allrows, staff = db.get_assignments(week), db.get_staff()
     mine = [a for a in allrows if a["group_id"] == gid]
     cur = next((a for a in mine if a["day"] == day and a["turno"] == t), {})
     skey, rkey = f"s{t}_{kk}", f"r{t}_{kk}"
     k = kk.rsplit("_", 1)[0]
     subj, room = ss.get(skey) or None, ss.get(rkey) or None
+    if locked:                                                # en un turno predefinido la asignatura es siempre la guardada
+        subj = cur.get("subject_code")
     default = logic.staff_prof(staff, gid, subj)
     override = cur.get("professor")
     if field == "subject":
@@ -270,6 +290,8 @@ def on_slot_change(field, week, gid, day, t, kk, pkey):
 
 
 def on_move(week, gid, day, a, b, k):
+    if is_locked(gid, week, day, a) or is_locked(gid, week, day, b):
+        return
     rows = db.get_assignments(week, gid)
     pick = lambda t: next((x for x in rows if x["day"] == day and x["turno"] == t), {})  # noqa: E731
     ra, rb = pick(a), pick(b)
@@ -316,11 +338,15 @@ def plan_tab(week, visible_groups, A, staff, requests_all, known):
     err = st.session_state.get("_plan_err")
     if err and err[0] == gid:
         st.error(err[1])
+    locks = locked_turnos(gid, week, day)
+    if locks:
+        st.info("🔒 Turnos " + ", ".join(str(t) for t in sorted(locks)) + " predefinidos: la asignatura no se puede "
+                "cambiar ni mover. El local y el profesor sí se pueden ajustar.")
     st.caption("Cada cambio se guarda al instante. ⬆️⬇️ mueve el turno completo (asignatura, local y profesor).")
 
     for t in range(1, 7):
         cur = current.get(t, {})
-        st.markdown(f"**Turno {t}** · {TURNOS[t]['hora']}")
+        st.markdown(f"**Turno {t}** · {TURNOS[t]['hora']}" + ("  🔒 predefinido" if t in locks else ""))
         a, b, c, up, dn = st.columns([4, 3, 5, 1, 1])
         opts = list(subj_opts)
         if cur.get("subject_code") and cur["subject_code"] not in opts:
@@ -328,7 +354,7 @@ def plan_tab(week, visible_groups, A, staff, requests_all, known):
         default = logic.staff_prof(staff, gid, cur.get("subject_code"))
         pkey = f"p{t}_{kk}_{cur.get('subject_code') or '-'}_{crc32(default.encode()) % 10000}"
         cb = ("subject", week, gid, day, t, kk, pkey)
-        a.selectbox("Asignatura", opts, key=f"s{t}_{kk}", disabled=not editable, label_visibility="collapsed",
+        a.selectbox("Asignatura", opts, key=f"s{t}_{kk}", disabled=not editable or t in locks, label_visibility="collapsed",
                     index=opts.index(cur.get("subject_code") or ""), on_change=on_slot_change, args=cb,
                     format_func=lambda x: subject_label(x) if x else "— vacío —")
         ropts = [""] + ROOMS + ([cur["room"]] if cur.get("room") and cur["room"] not in ROOMS else [])
@@ -345,9 +371,11 @@ def plan_tab(week, visible_groups, A, staff, requests_all, known):
         else:
             c.selectbox("Profesor", [], key=pkey, disabled=True, label_visibility="collapsed", index=None,
                         placeholder="Elige primero la asignatura")
-        up.button("⬆️", key=f"up{t}_{kk}", disabled=not editable or t == 1, help="Subir turno",
+        up.button("⬆️", key=f"up{t}_{kk}", disabled=not editable or t == 1 or t in locks or (t - 1) in locks,
+                  help="Subir turno",
                   on_click=on_move, args=(week, gid, day, t, t - 1, k))
-        dn.button("⬇️", key=f"dn{t}_{kk}", disabled=not editable or t == 6, help="Bajar turno",
+        dn.button("⬇️", key=f"dn{t}_{kk}", disabled=not editable or t == 6 or t in locks or (t + 1) in locks,
+                  help="Bajar turno",
                   on_click=on_move, args=(week, gid, day, t, t + 1, k))
 
     # estado del día (sobre lo guardado)
@@ -376,7 +404,11 @@ def plan_tab(week, visible_groups, A, staff, requests_all, known):
         c1, c2 = st.columns([1, 3])
         ok = c2.checkbox("Confirmo limpiar este día", key=f"clr_{k}")
         if c1.button("🗑️ Limpiar día", disabled=not ok, key=f"clrb_{k}"):
-            db.clear_group_day(week, gid, day)
+            if locks:   # los turnos predefinidos se conservan
+                db.upsert_assignments([{"week": week, "group_id": gid, "day": day, "turno": t, "subject_code": None,
+                                        "room": None, "professor": None} for t in range(1, 7) if t not in locks])
+            else:
+                db.clear_group_day(week, gid, day)
             st.session_state[f"ver_{k}"] = st.session_state.get(f"ver_{k}", 0) + 1
             flash("Día limpiado")
             st.rerun()
@@ -416,9 +448,14 @@ def alerts_tab(week, visible_groups, A, A_vis, staff, requests_all):
     vis = set(visible_groups)
     rc = [c for c in logic.room_collisions(A) if vis & set(c["groups"])]
     pc = [c for c in logic.prof_conflicts(A, staff) if vis & set(c["groups"])]
+    lv = [v for v in logic.locked_violations(A, week) if v["group_id"] in vis]
     hits = [h for h in logic.affectations_hit(A, staff, requests_all) if h["group_id"] in vis]
     nop = [a for a in A_vis if logic.is_missing_prof(a, staff)]
     gaps = [g for g in logic.coverage_gaps(A, week) if g["group_id"] in vis]
+    if lv:
+        st.error("🔒 Hay turnos predefinidos que no coinciden: " + "; ".join(
+            f"{v['group_id']} {day_label(week, v['day'])} turno {v['turno']} (debe ser {v['esperada']}, está {v['actual']})"
+            for v in lv) + ". Usa «Rehacer un grupo desde la precarga» en la barra lateral.")
     m = st.columns(5)
     m[0].metric("Colisiones de local", len(rc))
     m[1].metric("Profesor duplicado", len(pc))
@@ -449,7 +486,7 @@ def alerts_tab(week, visible_groups, A, A_vis, staff, requests_all):
     table([{"Grupo": g["group_id"], "Asignatura": g["subject"],
             "Programados": g["have"], "Requeridos": g["need"]} for g in gaps],
           "📊 Dosificación semanal incompleta o excedida", ["Grupo", "Asignatura", "Programados", "Requeridos"])
-    if not (rc or pc or hits or nop or gaps):
+    if not (rc or pc or hits or nop or gaps or lv):
         st.success("✅ Todo en orden para los grupos visibles")
     if not A:
         st.info("Esta semana está vacía: usa **Precargar esta semana** en la barra lateral.")

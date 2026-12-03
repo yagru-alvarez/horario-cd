@@ -14,7 +14,7 @@ Precarga del horario a largo plazo (S13–S17).
 from itertools import permutations
 from typing import Dict, List, Optional
 
-from data import FREQ_PROV_2DO, GROUPS, SUBJECTS, TIPO_HABANA, group_active
+from data import FREQ_PROV_2DO, GROUPS, SUBJECTS, TIPO_HABANA, group_active, locked_turnos
 from db import get_assignments, upsert_assignments
 
 LAB_SUBJECTS = {"IP2", "ED1", "ED2"}
@@ -81,6 +81,9 @@ def sequence_for(gid: str, week: str, day: str) -> List[Optional[str]]:
     else:
         seq = list(TIPO_HABANA[g["year"]][week])
         seq = swap_halves(seq) if gid == "IDFT202" else seq
+    # con turnos predefinidos la secuencia ya viene fijada: no se reordena
+    if any(locked_turnos(gid, week, d) for d in g["days"]):
+        return seq
     return avoid_lunch_split(seq)
 
 
@@ -96,16 +99,19 @@ def pick_room(gid: str, subj: str, occupied: set) -> str:
     return cands[0] or default
 
 
-def build_rows(week: str, only_if_empty: bool = True, existing: Optional[List[Dict]] = None) -> List[Dict]:
+def build_rows(week: str, only_if_empty: bool = True, existing: Optional[List[Dict]] = None,
+               only_group: Optional[str] = None) -> List[Dict]:
     existing = existing if existing is not None else get_assignments(week)
     filled = {a["group_id"] for a in existing if a.get("subject_code")}   # grupos que ya tienen turnos esta semana
     occupied: Dict[tuple, set] = {}
     for a in existing:
+        if only_group and a["group_id"] == only_group:      # lo que se va a reemplazar no ocupa locales
+            continue
         if a.get("room") and a.get("subject_code") and (not only_if_empty or a["group_id"] in filled):
             occupied.setdefault((a["day"], a["turno"]), set()).add(a["room"])
     rows = []
     for gid, g in GROUPS.items():
-        if not group_active(gid, week):
+        if not group_active(gid, week) or (only_group and gid != only_group):
             continue
         if only_if_empty and gid in filled:   # dosificación semanal: no se repuebla lo que un coordinador movió o vació
             continue
@@ -131,3 +137,10 @@ def preload_week(week: str, only_if_empty: bool = True) -> int:
 
 def preload_all(weeks: List[str], only_if_empty: bool = True) -> Dict[str, int]:
     return {w: preload_week(w, only_if_empty) for w in weeks}
+
+
+def rebuild_group_week(gid: str, week: str) -> int:
+    """Reemplaza TODO lo programado de un grupo en una semana por la secuencia de la precarga."""
+    rows = build_rows(week, only_if_empty=False, only_group=gid)
+    upsert_assignments(rows)
+    return sum(1 for r in rows if r["subject_code"])

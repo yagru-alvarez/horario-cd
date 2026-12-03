@@ -3,7 +3,7 @@ import re
 import unicodedata
 from typing import Dict, List, Optional
 
-from data import GROUPS, required_week
+from data import GROUPS, LOCKED, TIPO_HABANA, required_week
 
 
 def norm(s: Optional[str]) -> str:
@@ -110,6 +110,20 @@ def coverage_gaps(assignments: List[Dict], week: str) -> List[Dict]:
         for c, (h, n) in coverage_week(assignments, gid, week).items():
             if h != n:
                 out.append({"group_id": gid, "subject": c, "have": h, "need": n})
+    return out
+
+
+def locked_violations(assignments: List[Dict], week: str) -> List[Dict]:
+    """Turnos predefinidos cuya asignatura no coincide con la fijada (no deberían poder cambiarse)."""
+    idx = {(a["group_id"], a["day"], a["turno"]): a for a in assignments}
+    out = []
+    for gid, weeks in LOCKED.items():
+        for day, turnos in weeks.get(week, {}).items():
+            for t in turnos:
+                want = TIPO_HABANA[GROUPS[gid]["year"]][week][t - 1]
+                got = (idx.get((gid, day, t)) or {}).get("subject_code")
+                if got != want:
+                    out.append({"group_id": gid, "day": day, "turno": t, "esperada": want, "actual": got or "—"})
     return out
 
 

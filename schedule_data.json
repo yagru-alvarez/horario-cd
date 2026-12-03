@@ -94,20 +94,20 @@
     "AC"
    ],
    "S14": [
-    "M3",
-    "M3",
     "AC",
+    "AC",
+    "M3",
     "ED2",
     "ED2",
     "EF4"
    ],
    "S15": [
-    "AC",
-    "AC",
-    "M3",
-    "M3",
     "ED2",
-    "ED2"
+    "ED2",
+    "AC",
+    "M3",
+    "M3",
+    "M3"
    ],
    "S16": [
     "M3",
@@ -350,12 +350,29 @@
    "José Germán Sánchez"
   ]
  },
+ "locked": {
+  "IDFT301": {
+   "S14": {
+    "Miércoles": [
+     1,
+     2
+    ]
+   },
+   "S15": {
+    "Miércoles": [
+     1,
+     2
+    ]
+   }
+  }
+ },
  "notes": {
   "tipo_vs_frecuencia": "coinciden en las 20 combinaciones año×semana",
   "provincia": [
    "S15 Mar/Jue: la hoja maestra pone GPN y la hoja 2P pone EF3; se usó 2P.",
    "S13 Martes: suma 5 de 6 turnos (queda libre/incompleto)."
   ],
-  "swap": "EF1 y SN intercambiados en 1er año (EF1 = S13)"
+  "swap": "EF1 y SN intercambiados en 1er año (EF1 = S13)",
+  "ajustes": "3er año S14 y S15 con dosificación ajustada; turnos 1-2 predefinidos"
  }
 }

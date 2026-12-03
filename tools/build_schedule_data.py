@@ -188,6 +188,15 @@ HINTS = {
 }
 
 
+# Ajustes de dosificación posteriores a los Excel (vicedecano). El día 9 de diciembre (S14) y el 16 (S15) de 3.er año
+# cambian; los dos primeros turnos son PREDEFINIDOS y nadie puede cambiarlos ni moverlos desde la app.
+OVERRIDES = {
+    (3, "S14"): ["AC", "AC", "M3", "ED2", "ED2", "EF4"],     # M3 1, ED2 2, AC 2 (primero), virtual (EF4) 1
+    (3, "S15"): ["ED2", "ED2", "AC", "M3", "M3", "M3"],      # M3 3, ED2 2 (primero), AC 1
+}
+LOCKED = {"IDFT301": {"S14": {"Miércoles": [1, 2]}, "S15": {"Miércoles": [1, 2]}}}
+
+
 def build_staff():
     seed = {}
     for groups, subs in S12.items():
@@ -215,14 +224,18 @@ def main():
                 exp = {swap.get(k, k): v for k, v in exp.items()}
             if counts != exp:
                 problems.append(f"año {y} {w}: tipo={counts} frecuencia={exp}")
+    for (y, w), seq in OVERRIDES.items():      # tras la verificación cruzada con los Excel
+        tipo[y][w] = seq
     prov, prov_notes = parse_prov()
     data = {
         "tipo_habana": {str(y): s for y, s in tipo.items()},
         "prov2": prov,
         "staff_seed": build_staff(),
         "hints": HINTS,
+        "locked": LOCKED,
         "notes": {"tipo_vs_frecuencia": problems or "coinciden en las 20 combinaciones año×semana",
-                  "provincia": prov_notes, "swap": "EF1 y SN intercambiados en 1er año (EF1 = S13)"},
+                  "provincia": prov_notes, "swap": "EF1 y SN intercambiados en 1er año (EF1 = S13)",
+                  "ajustes": "3er año S14 y S15 con dosificación ajustada; turnos 1-2 predefinidos"},
     }
     OUT.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     print("OK ->", OUT)

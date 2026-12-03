@@ -27,6 +27,11 @@ App Streamlit + Supabase Auth para planificar horarios de la carrera Ingeniería
   luego sugeridos y el resto, y admite escribir un nombre nuevo. ⬆️⬇️ mueve el turno completo.
 - **Dosificación semanal**: cada asignatura tiene un total de turnos por semana y por grupo (se puede mover entre días);
   exceder el total se rechaza (solo vicedecano/decana pueden autorizar una excepción).
+- **Turnos predefinidos** (3.er año): el miércoles 9/12 (S14) los turnos 1-2 son AC y el 16/12 (S15) los turnos 1-2 son ED2.
+  Nadie los cambia ni los mueve desde la app (ni coordinador ni administrador); el local y el profesor sí se ajustan.
+  Se definen en `OVERRIDES` y `LOCKED` de `tools/build_schedule_data.py`.
+- **Rehacer un grupo**: barra lateral → «Rehacer un grupo desde la precarga» reemplaza lo de ese grupo y semana por la
+  secuencia predefinida (necesario tras cambiar una dosificación en un grupo ya cargado).
 - **Precarga variable**: respeta la dosificación; evita la misma asignatura en turnos 3 y 4 (almuerzo); evita
   colisiones de local; nunca pisa lo editado. Todo se puede reordenar después.
 - **Profesores** por (grupo, asignatura) en la tabla `staff`, tomados del horario de la semana 12. Lo no operativo queda

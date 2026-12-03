@@ -102,6 +102,17 @@ def required_for(gid: str, week: str, day: str) -> dict:
     return FREQ_HABANA.get(g["year"], {}).get(week, {})
 
 
+LOCKED = _J.get("locked", {})   # {grupo: {semana: {día: [turnos predefinidos]}}}
+
+
+def locked_turnos(gid: str, week: str, day: str) -> set:
+    return set(LOCKED.get(gid, {}).get(week, {}).get(day, []))
+
+
+def is_locked(gid: str, week: str, day: str, turno: int) -> bool:
+    return turno in locked_turnos(gid, week, day)
+
+
 def required_week(gid: str, week: str) -> dict:
     """Turnos que le corresponden a cada asignatura en toda la semana del grupo (dosificación semanal)."""
     tot: dict = {}

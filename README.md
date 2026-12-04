@@ -30,6 +30,9 @@ App Streamlit + Supabase Auth para planificar horarios de la carrera Ingeniería
 - **Turnos predefinidos** (3.er año): el miércoles 9/12 (S14) los turnos 1-2 son AC y el 16/12 (S15) los turnos 1-2 son ED2.
   Nadie los cambia ni los mueve desde la app (ni coordinador ni administrador); el local y el profesor sí se ajustan.
   Se definen en `OVERRIDES` y `LOCKED` de `tools/build_schedule_data.py`.
+- **Pestaña Profesores**: lista todo par grupo–asignatura con turnos en S13–S17 **y** los que ya tienen profesor aunque
+  ya no se impartan (columna Semanas); filtros Todos / Sin profesor / Con profesor y búsqueda. 2.º provincias: S15 mar/jue
+  lleva EF3 (decisión del vicedecano).
 - **Rehacer un grupo**: barra lateral → «Rehacer un grupo desde la precarga» reemplaza lo de ese grupo y semana por la
   secuencia predefinida (necesario tras cambiar una dosificación en un grupo ya cargado).
 - **Precarga variable**: respeta la dosificación; evita la misma asignatura en turnos 3 y 4 (almuerzo); evita

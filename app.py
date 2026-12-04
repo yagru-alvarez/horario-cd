@@ -80,29 +80,8 @@ def cell_text(a, staff) -> str:
     return f"{a['subject_code']} · {a.get('room') or 'sin local'} · {prof}"
 
 
-def needed_pairs():
-    """(grupo, asignatura) que se imparten entre S13 y S17."""
-    out = {}
-    for gid, g in GROUPS.items():
-        subs = set()
-        for w in WEEKS:
-            if not group_active(gid, w):
-                continue
-            if g["type"] == "Provincia":
-                for d in FREQ_PROV_2DO.get(w, {}).values():
-                    subs |= set(d)
-            else:
-                subs |= set(FREQ_HABANA[g["year"]][w])
-        out[gid] = sorted(subs)
-    return out
-
-
 def suggestions(gid, subj, staff):
-    seen = []
-    for (g, s), p in staff.items():
-        if s == subj and g != gid and p not in seen:
-            seen.append(p)
-    return [*seen, *[h for h in STAFF_HINTS.get(subj, []) if h not in seen]]
+    return logic.suggest_profs(gid, subj, staff)
 
 
 # ---------------------------------------------------------------------------
@@ -211,7 +190,7 @@ def show_app():
     with tabs[2]:
         alerts_tab(week, visible_groups, A, A_vis, staff, requests_all)
     with tabs[3]:
-        staff_tab(visible_groups, staff)
+        staff_tab(visible_groups, staff, A)
     with tabs[4]:
         requests_tab(week, A, staff, requests_all, known)
     with tabs[5]:
@@ -501,36 +480,37 @@ def alerts_tab(week, visible_groups, A, A_vis, staff, requests_all):
 # ---------------------------------------------------------------------------
 # PROFESORES
 # ---------------------------------------------------------------------------
-def staff_tab(visible_groups, staff):
+def staff_tab(visible_groups, staff, A):
     st.subheader("Profesor por grupo y asignatura")
     st.caption("Lo que pongas aquí se aplica a todas las semanas. Dejar vacío = «sin profesor conocido». "
-               "Puede haber varios separados por « / ».")
+               "Puede haber varios separados por « / ». La columna Semanas indica cuándo se imparte.")
     if not staff and auth.is_admin():
         st.info("Aún no hay profesores cargados: usa **Cargar profesores de la semana 12** en la barra lateral.")
-    need = needed_pairs()
-    rows = []
-    for gid in GROUPS:
-        if GROUPS[gid]["year"] not in auth.allowed_years():
-            continue
-        for s in need[gid]:
-            p = logic.staff_prof(staff, gid, s)
-            rows.append({"Grupo": gid, "Asignatura": s, "Nombre": SUBJECTS[s]["name"], "Profesor": p,
-                         "Sugerido": "" if p else " / ".join(suggestions(gid, s, staff)[:2]),
-                         "_edit": auth.can_edit_group(gid)})
-    df = pd.DataFrame(rows)
-    only_missing = st.checkbox("Mostrar solo los que no tienen profesor", value=bool((df["Profesor"] == "").any()))
-    view = df[df["Profesor"] == ""] if only_missing else df
-    st.metric("Sin profesor", int((df["Profesor"] == "").sum()), help="Pares grupo–asignatura sin profesor asignado")
-    if view.empty:
-        st.success("Todos tienen profesor asignado")
+    rows = logic.staff_rows(staff, A, auth.allowed_years())
+    for r in rows:
+        r["_edit"] = auth.can_edit_group(r["group_id"])
+    missing = [r for r in rows if r["active"] and not r["professor"]]
+    c1, c2, c3 = st.columns([2, 3, 1])
+    mode = c1.radio("Mostrar", ["Todos", "Sin profesor", "Con profesor"], horizontal=True, key="staff_mode")
+    q = c2.text_input("Buscar (grupo, asignatura o profesor)", key="staff_q")
+    c3.metric("Sin profesor", len(missing), help="Pares grupo–asignatura con turnos entre S13 y S17 y sin profesor")
+    view = [r for r in rows
+            if (mode == "Todos" or (mode == "Sin profesor" and r["active"] and not r["professor"])
+                or (mode == "Con profesor" and r["professor"]))
+            and (not q or logic.norm(q) in logic.norm(f"{r['group_id']} {r['subject']} {r['name']} {r['professor']}"))]
+    if not view:
+        st.success("Nada que mostrar con este filtro.")
         return
-    edited = st.data_editor(view.drop(columns="_edit"), hide_index=True, width="stretch", key=f"ed_{only_missing}_{st.session_state.get('ed_ver', 0)}",
-                            disabled=["Grupo", "Asignatura", "Nombre", "Sugerido"] if auth.can_edit() else True)
+    df = pd.DataFrame([{"Grupo": r["group_id"], "Asignatura": r["subject"], "Nombre": r["name"],
+                        "Semanas": r["weeks"], "Profesor": r["professor"], "Sugerido": r["suggested"]} for r in view])
+    key = f"ed_{mode}_{crc32(q.encode()) % 100000}_{st.session_state.get('ed_ver', 0)}"
+    edited = st.data_editor(df, hide_index=True, width="stretch", key=key,
+                            disabled=["Grupo", "Asignatura", "Nombre", "Semanas", "Sugerido"] if auth.can_edit() else True)
     if auth.can_edit() and st.button("💾 Guardar profesores", type="primary"):
         changes = []
-        for (i, r0), (_, r1) in zip(view.iterrows(), edited.iterrows()):
-            if (r1["Profesor"] or "").strip() != (r0["Profesor"] or "").strip() and r0["_edit"]:
-                changes.append({"group_id": r0["Grupo"], "subject_code": r0["Asignatura"],
+        for r0, (_, r1) in zip(view, edited.iterrows()):
+            if (r1["Profesor"] or "").strip() != (r0["professor"] or "").strip() and r0["_edit"]:
+                changes.append({"group_id": r0["group_id"], "subject_code": r0["subject"],
                                 "professor": r1["Profesor"] or ""})
         if changes:
             db.set_staff(changes)
@@ -544,8 +524,8 @@ def staff_tab(visible_groups, staff):
             c1, c2 = st.columns(2)
             subj = c1.selectbox("Asignatura", sorted(SUBJECTS), format_func=subject_label, key="bulk_s")
             prof = c2.text_input("Profesor", key="bulk_p")
-            targets = [g for g in GROUPS if subj in need[g] and auth.can_edit_group(g)
-                       and not logic.staff_prof(staff, g, subj)]
+            targets = [r["group_id"] for r in rows if r["subject"] == subj and r["_edit"] and r["active"]
+                       and not r["professor"]]
             st.caption("Se aplicará a los grupos sin profesor: " + (", ".join(targets) or "ninguno"))
             if st.button("Asignar", disabled=not (prof.strip() and targets)):
                 db.set_staff([{"group_id": g, "subject_code": subj, "professor": prof} for g in targets])

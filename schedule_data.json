@@ -369,7 +369,7 @@
  "notes": {
   "tipo_vs_frecuencia": "coinciden en las 20 combinaciones año×semana",
   "provincia": [
-   "S15 Mar/Jue: la hoja maestra pone GPN y la hoja 2P pone EF3; se usó 2P.",
+   "S15 Mar/Jue: la pestaña Frecuencias dice GPN, pero se carga EF3 (hoja Segundo Período), por decisión del vicedecano: EF3 tiene su espacio y alterna con PID2.",
    "S13 Martes: suma 5 de 6 turnos (queda libre/incompleto)."
   ],
   "swap": "EF1 y SN intercambiados en 1er año (EF1 = S13)",

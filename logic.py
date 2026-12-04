@@ -3,7 +3,7 @@ import re
 import unicodedata
 from typing import Dict, List, Optional
 
-from data import GROUPS, LOCKED, TIPO_HABANA, required_week
+from data import GROUPS, LOCKED, STAFF_HINTS, SUBJECTS, TIPO_HABANA, WEEKS, group_active, required_week
 
 
 def norm(s: Optional[str]) -> str:
@@ -136,3 +136,42 @@ def known_professors(staff: Dict, assignments: List[Dict]) -> List[str]:
         for p in split_profs(a.get("professor")):
             names.setdefault(norm(p), p)
     return sorted(names.values(), key=norm)
+
+
+def suggest_profs(gid: str, subj: str, staff: Dict) -> List[str]:
+    """Profesores de la misma asignatura en otros grupos y, al final, los de semanas anteriores."""
+    seen: List[str] = []
+    for (g, s_), p in staff.items():
+        if s_ == subj and g != gid and p not in seen:
+            seen.append(p)
+    return [*seen, *[h for h in STAFF_HINTS.get(subj, []) if h not in seen]]
+
+
+def staff_rows(staff: Dict, assignments: List[Dict], years: List[int]) -> List[Dict]:
+    """Todos los pares (grupo, asignatura) que importan: los que se imparten entre S13 y S17, los que ya tienen
+    profesor guardado (aunque ya no se impartan) y los que están programados esta semana."""
+    pairs: Dict[tuple, List[str]] = {}
+    for gid in GROUPS:
+        if GROUPS[gid]["year"] not in years:
+            continue
+        for w in WEEKS:
+            if group_active(gid, w):
+                for subj in required_week(gid, w):
+                    pairs.setdefault((gid, subj), []).append(w)
+    for (g, subj) in staff:
+        if g in GROUPS and GROUPS[g]["year"] in years and subj in SUBJECTS:
+            pairs.setdefault((g, subj), [])
+    scheduled = set()
+    for a in assignments:
+        if a.get("subject_code") and a["group_id"] in GROUPS and GROUPS[a["group_id"]]["year"] in years:
+            scheduled.add((a["group_id"], a["subject_code"]))
+            pairs.setdefault((a["group_id"], a["subject_code"]), [])
+    order = {g: i for i, g in enumerate(GROUPS)}
+    rows = []
+    for (gid, subj), weeks in sorted(pairs.items(), key=lambda kv: (order[kv[0][0]], kv[1][0] if kv[1] else "ZZ", kv[0][1])):
+        prof = staff_prof(staff, gid, subj)
+        rows.append({"group_id": gid, "subject": subj, "name": SUBJECTS[subj]["name"],
+                     "weeks": ", ".join(weeks) if weeks else "— (sin turnos en S13–S17)",
+                     "active": bool(weeks) or (gid, subj) in scheduled,
+                     "professor": prof, "suggested": "" if prof else " / ".join(suggest_profs(gid, subj, staff)[:2])})
+    return rows

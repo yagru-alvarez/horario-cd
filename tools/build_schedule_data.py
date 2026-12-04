@@ -128,7 +128,8 @@ def parse_prov():
         out[w] = {d: src.get(w, {}).get(d, {}) for d in DAYS}
     # Anomalías detectadas
     if master.get("S15", {}).get("Martes") != p2.get("S15", {}).get("Martes"):
-        notes.append("S15 Mar/Jue: la hoja maestra pone GPN y la hoja 2P pone EF3; se usó 2P.")
+        notes.append("S15 Mar/Jue: la pestaña Frecuencias dice GPN, pero se carga EF3 (hoja Segundo Período), "
+                     "por decisión del vicedecano: EF3 tiene su espacio y alterna con PID2.")
     for w in ("S13", "S14", "S15"):
         for d in DAYS:
             t = sum(out[w][d].values())
